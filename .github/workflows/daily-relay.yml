@@ -53,6 +53,19 @@ jobs:
           restore-keys: |
             awakening-relay-${{ runner.os }}-${{ github.ref_name }}-
 
+      - name: Validate required GitHub Secrets
+        run: |
+          missing=()
+          for name in GEMINI_API_KEY WORKER_URL REPORT_API_SECRET DASHBOARD_TOKEN; do
+            if [[ -z "${!name}" ]]; then
+              missing+=("$name")
+            fi
+          done
+          if (( ${#missing[@]} )); then
+            echo "::error::Add these GitHub repository secrets before running the relay: ${missing[*]}"
+            exit 1
+          fi
+
       - name: Install FFmpeg and ffprobe
         run: |
           sudo apt-get update

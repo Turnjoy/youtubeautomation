@@ -166,7 +166,7 @@
           document.querySelector("#relay-info").textContent = `${relay.paused ? "Paused" : "Ready"} · ${relay.current_role ? `Current role: ${relay.current_role}` : relay.failed_role ? `Failed role: ${relay.failed_role}` : "Between roles"} · ${relay.completed_roles?.length || 0} roles complete this topic · ${relay.episodes_completed_this_week || 0} completed this week`;
           if (relay.failed_role && ![...retryRole.options].some((option) => option.value === relay.failed_role)) retryRole.add(new Option(relay.failed_role, relay.failed_role));
           if (relay.failed_role) retryRole.value = relay.failed_role;
-        }
+        } else document.querySelector("#relay-info").textContent = "No relay checkpoint has reached the Worker yet. Check the GitHub Actions secrets and latest run.";
         agentGrid.replaceChildren();
         for (const agent of data.agent_roster || []) {
           const card = node("article", `agent-card ${agent.status}`);
