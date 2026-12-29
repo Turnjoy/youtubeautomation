@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 import traceback
 from datetime import datetime, timezone
@@ -124,6 +125,16 @@ def run_role(state: dict[str, Any], role: str, stage: str, topic: str, operation
     except Exception:
         detail = redact_sensitive(traceback.format_exc())[-2000:]
         summary = detail.strip().splitlines()[-1] if detail.strip() else "Unknown role error"
+        gemini_code = re.search(r"Gemini HTTP (\d+)", detail)
+        gemini_message = re.search(r'"message"\s*:\s*"([^"\r\n]+)', detail)
+        if gemini_code:
+            summary = f"Gemini API HTTP {gemini_code.group(1)}"
+            if gemini_message:
+                summary += f": {gemini_message.group(1)}"
+        else:
+            error_lines = [line.strip() for line in detail.splitlines() if re.match(r"^[\w.]+(?:Error|Exception):", line.strip())]
+            if error_lines:
+                summary = error_lines[-1]
         state["failed_role"] = role
         state["last_error"] = detail
         state["current_role"] = role
