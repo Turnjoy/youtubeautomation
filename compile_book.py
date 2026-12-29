@@ -40,7 +40,7 @@ def clean(md):
 def make_spec():
     prompt = "Return JSON style specification for a literary nonfiction PDF branded Awakening (@Awakening-f1x): serif body, clean display headings, local TTF/OTF fallback, 6x9 trim, sensible margins, line height, running headers/footers, drop caps, section page breaks, and no Awakening on Chapter 1. Keys: trim, body_font, display_font, fallback, margins_inches, line_height, running_header, footer, drop_caps, chapter_page_breaks, chapter_1_has_awakening."
     try:
-        spec = parse_json(gemini(prompt, model="gemini-3.5-flash-lite", max_tokens=1000))
+        spec = parse_json(gemini(prompt, model="gemini-3.8-flash", max_tokens=1000))
     except Exception as exc:
         print(f"Typography spec fallback: {exc}")
         spec = {"trim": "6x9", "body_font": "serif", "display_font": "clean sans", "fallback": "ReportLab Times-Roman and Helvetica", "margins_inches": {"inside": 0.82, "outside": 0.65, "top": 0.7, "bottom": 0.72}, "line_height": 15, "running_header": "Awakening • @Awakening-f1x", "footer": "page number", "drop_caps": False, "chapter_page_breaks": True, "chapter_1_has_awakening": False}
@@ -54,7 +54,7 @@ def expand_chapter(path, markdown):
               "Remove YouTube CTAs, cliffhangers, spoken narration cues, and clichés. Use thoughtful book prose and preserve clear section structure. "
               "Chapter 1 combines origin material as one continuous chapter and has no Awakening section. Later topic chapters have exactly five separately titled sections: Religion, Economics, Politics, Debt, Awakening. "
               "Begin the book with a calm statement of belief in God, distinguish living faith/conscience from man-made institutional control, and state ‘we are here to free the mind.’ Return Markdown only.\n\n" + markdown)
-    return gemini(prompt, model="gemini-3.5-flash-lite", max_tokens=10000, json_mode=False)
+    return gemini(prompt, model="gemini-3.8-flash", max_tokens=10000, json_mode=False)
 
 
 def image_manifest(paths):
@@ -70,7 +70,7 @@ def image_manifest(paths):
             entries.append({"chapter": path.stem, "image": str(image.relative_to(ROOT)), "placement": "after chapter opening", "caption": "A symbolic scene from the Awakening documentary."})
     data = {"plates": entries, "missing_art_chapters": [p.stem for p in paths if not any(e["chapter"] == p.stem for e in entries)]}
     try:
-        audited = parse_json(gemini("Audit these local rendered image plate records for duplicate, off-tone, or missing art. Keep approved paths unchanged. Return JSON only with keys plates and missing_art_chapters. Records: " + json.dumps(data), model="gemini-3.5-flash-lite", max_tokens=1600))
+        audited = parse_json(gemini("Audit these local rendered image plate records for duplicate, off-tone, or missing art. Keep approved paths unchanged. Return JSON only with keys plates and missing_art_chapters. Records: " + json.dumps(data), model="gemini-3.8-flash", max_tokens=1600))
         if isinstance(audited.get("plates"), list) and isinstance(audited.get("missing_art_chapters"), list):
             data = audited
     except Exception as exc:

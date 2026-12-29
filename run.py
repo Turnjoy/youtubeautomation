@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -42,7 +43,7 @@ def slugify(text):
     return re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")
 
 
-def gemini(prompt, model="gemini-3.5-flash-lite", max_tokens=4096, json_mode=True):
+def gemini(prompt, model="gemini-3.8-flash", max_tokens=4096, json_mode=True):
     global _last_gemini_call
     # Re-read both canon and state immediately before every API call.
     bible, history = read_state()
@@ -128,21 +129,21 @@ def build_script(episode, topic, title, next_title):
                  "Use the five beats in this exact order: Religion, Economics, Politics, Debt, Awakening. 1100-1500 words total, 12-18 scenes.")
     opening = "The first spoken words must calmly state belief in God, distinguish living faith/conscience from man-made institutional control, and say ‘we are here to free the mind.’"
     prompt = f"Create a complete documentary package as JSON with keys title, description, tags (array), acts (array of {{title, beat, narration}}), scenes (array of {{narration, image_prompt}}), book_chapter_md. Episode {episode}; topic {topic}; title {title}. {structure} {opening} For 1A explore life before borders and rulers. For 1B continue directly into life before money, debt and coerced work, then close with a concise spoken teaser/CTA for {next_title!r}. Only 1B gets that teaser. Image prompts: symbolic dark/amber scenes, no text. book_chapter_md is clean prose, no CTA, no stage cues, no Awakening in origin chapter. For standard episodes make book_chapter_md contain five H2 sections exactly named ‘## {topic}: Religion’ through Awakening, with expanded prose."
-    return parse_json(gemini(prompt, model="gemini-3.5-flash-lite", max_tokens=10000))
+    return parse_json(gemini(prompt, model="gemini-3.8-flash", max_tokens=10000))
 
 
 def critique(draft):
-    return gemini("Return only concise critique notes: weak hooks, clichés, shallow institutional analysis, preachy tone, and vague Awakening exit. Do not rewrite.\n" + json.dumps(draft, ensure_ascii=False), model="gemini-3.5-flash-lite", max_tokens=1600, json_mode=False)
+    return gemini("Return only concise critique notes: weak hooks, clichés, shallow institutional analysis, preachy tone, and vague Awakening exit. Do not rewrite.\n" + json.dumps(draft, ensure_ascii=False), model="gemini-3.8-flash", max_tokens=1600, json_mode=False)
 
 
 def edit_script(draft, notes, episode):
-    out = parse_json(gemini("Rewrite the package JSON using these critique notes. Preserve schema and factual care. Remove banned words wherever natural. For origin episodes do not add Awakening.\nNOTES:\n" + notes + "\nDRAFT:\n" + json.dumps(draft, ensure_ascii=False), model="gemini-3.5-flash-lite", max_tokens=10000))
+    out = parse_json(gemini("Rewrite the package JSON using these critique notes. Preserve schema and factual care. Remove banned words wherever natural. For origin episodes do not add Awakening.\nNOTES:\n" + notes + "\nDRAFT:\n" + json.dumps(draft, ensure_ascii=False), model="gemini-3.8-flash", max_tokens=10000))
     out["acts"] = [{**a, "narration": BANNED.sub("", a.get("narration", ""))} for a in out.get("acts", [])]
     return out
 
 
 def final_edit(package, episode):
-    result = parse_json(gemini("Perform final verification and light corrections. Return locked JSON only with same schema. Ensure exact required God-first opening, natural spoken rhythm, all five ordered beats for standard episodes, no Awakening for 1a/1b, and no banned AI words. For 1B retain a teaser/CTA for next_chapter_title.\n" + json.dumps(package, ensure_ascii=False), model="gemini-3.5-flash-lite", max_tokens=10000))
+    result = parse_json(gemini("Perform final verification and light corrections. Return locked JSON only with same schema. Ensure exact required God-first opening, natural spoken rhythm, all five ordered beats for standard episodes, no Awakening for 1a/1b, and no banned AI words. For 1B retain a teaser/CTA for next_chapter_title.\n" + json.dumps(package, ensure_ascii=False), model="gemini-3.8-flash", max_tokens=10000))
     narration = " ".join(a.get("narration", "") for a in result.get("acts", []))
     if not all(x in narration[:900].casefold() for x in ("god", "conscience", "free the mind")):
         raise RuntimeError("Final verification failed: required opening phrases missing")
@@ -170,6 +171,25 @@ def download(url, path):
         path.write_bytes(r.read())
 
 
+def synthesize_voice(text, audio_path, voice):
+    audio_path = Path(audio_path)
+    fallback_audio = audio_path.with_suffix(".wav")
+    fallback_marker = audio_path.parent / ".edge_tts_unavailable"
+    if not fallback_marker.exists():
+        try:
+            subprocess.run([sys.executable, "-m", "edge_tts", "--voice", voice, "--text", text,
+                            "--write-media", str(audio_path)], check=True)
+            return audio_path
+        except subprocess.CalledProcessError:
+            fallback_marker.write_text("Edge TTS unavailable; using espeak-ng fallback.\n", encoding="utf-8")
+            print("Edge TTS is unavailable on this runner; switching this episode to espeak-ng.")
+    fallback = shutil.which("espeak-ng") or shutil.which("espeak")
+    if not fallback:
+        raise RuntimeError("Edge TTS is unavailable and neither espeak-ng nor espeak is installed")
+    subprocess.run([fallback, "-v", "en-us", "-s", "150", "-w", str(fallback_audio), text], check=True)
+    return fallback_audio
+
+
 def produce_media(package, slug, topic):
     from pipeline.reporter import run_reported
     outdir = ROOT / "output" / slug
@@ -181,10 +201,13 @@ def produce_media(package, slug, topic):
         text = scene.get("narration", "").strip()
         if not text:
             continue
-        audio, image = outdir / f"scene_{i:02d}.mp3", outdir / f"scene_{i:02d}.jpg"
-        if not audio.is_file() or audio.stat().st_size == 0:
-            run_reported("Voice Producer", "youtube", topic, subprocess.run,
-                         [sys.executable, "-m", "edge_tts", "--voice", voice, "--text", text, "--write-media", str(audio)], check=True)
+        audio_mp3, audio_wav, image = outdir / f"scene_{i:02d}.mp3", outdir / f"scene_{i:02d}.wav", outdir / f"scene_{i:02d}.jpg"
+        if audio_mp3.is_file() and audio_mp3.stat().st_size > 0:
+            audio = audio_mp3
+        elif audio_wav.is_file() and audio_wav.stat().st_size > 0:
+            audio = audio_wav
+        else:
+            audio = run_reported("Voice Producer", "youtube", topic, synthesize_voice, text, audio_mp3, voice)
         try:
             if not image.is_file() or image.stat().st_size == 0:
                 run_reported("Visual Producer", "youtube", topic, download,
