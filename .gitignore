@@ -1,0 +1,17 @@
+.env
+client_secret.json
+token.json
+output/
+build/
+logs/*/
+__pycache__/
+*.py[cod]
+*.tmp
+*.part
+*.mp3
+*.mp4
+*.wav
+*.png
+*.jpg
+*.jpeg
+*.webp

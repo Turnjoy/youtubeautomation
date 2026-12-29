@@ -1,0 +1,1 @@
+# Topic Proposer output is recorded here. Candidates are automatically queued unless manual_override_queued is true in history.json.
