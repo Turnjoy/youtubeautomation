@@ -123,11 +123,13 @@ def run_role(state: dict[str, Any], role: str, stage: str, topic: str, operation
         result = operation(*args, **kwargs)
     except Exception:
         detail = redact_sensitive(traceback.format_exc())[-2000:]
+        summary = detail.strip().splitlines()[-1] if detail.strip() else "Unknown role error"
         state["failed_role"] = role
         state["last_error"] = detail
         state["current_role"] = role
         save_state(state)
         report_status(role, stage, topic, "failed", detail)
+        print(f"{role} error: {summary[:500]}")
         raise RelayRoleFailed(f"{role} failed; saved checkpoint for the next daily run")
     state["completed_roles"].append(role)
     state["current_role"] = ""
