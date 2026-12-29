@@ -6,7 +6,7 @@ Local, review-first production tools for Awakening (`@Awakening-f1x`). Generatio
 
 1. Install Python 3.10+ and FFmpeg (including `ffprobe`) and make both available on `PATH`.
 2. Install dependencies with `python -m pip install -r requirements.txt`.
-3. Create `.env` here with `GEMINI_API_KEY=your_key`. This project reads one key only.
+3. Copy `.env.example` to `.env` and set `GEMINI_API_KEY`. This project reads one key only; voice and expected YouTube channel ID are optional.
 4. Generate the origin anchor with `python run.py --episode 1a --force`, then its continuation with `python run.py --episode 1b --force`. Standard episodes use `python run.py --episode 2`. A queued topic is selected automatically; `--topic "Your approved topic"` overrides it.
 5. Review `logs/<slug>/final.json`, `book_chapters/`, and `output/<slug>.mp4`. The normal weekly cooldown is bypassed with `--force`; `--batch N` creates N videos.
 6. Compile the book with `python compile_book.py`. The compiler expands chapter drafts using the same Gemini key, creates `build/style_spec.json`, and produces `build/Awakening_Volume_1.pdf` with a contents page. Volume length grows with developed chapter material over the planned 3–6 week schedule.
