@@ -16,6 +16,7 @@ export default defineConfig({
       GOOGLE_REFRESH_TOKEN: bindings.secret(),
       REPORT_EMAIL: bindings.secret(),
       DASHBOARD_TOKEN: bindings.secret(),
+      REPORT_API_SECRET: bindings.secret(),
     },
     triggers: [triggers.scheduled({ schedule: "0 22 * * *" })],
     observability: {

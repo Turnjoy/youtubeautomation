@@ -40,9 +40,30 @@
     .track { height:8px; overflow:hidden; background:#3a2e21; border-radius:5px; }
     .fill { height:100%; background:var(--amber); width:0; }
     #status { color:var(--muted); margin:12px 0 0; }
+    .agent-office { margin:0 0 18px; }
+    .active-topic { padding:18px 20px; border:1px solid #88632e; border-radius:7px; background:linear-gradient(100deg,#342512,#211b15); }
+    .active-topic strong { display:block; color:var(--amber); font-size:.78rem; letter-spacing:.12em; text-transform:uppercase; }
+    .active-topic span { display:block; margin-top:4px; font:1.25rem/1.35 Georgia,"Times New Roman",serif; }
+    .agent-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; margin-top:14px; }
+    .agent-card { padding:13px; border:1px solid var(--line); border-left:4px solid #786b5c; border-radius:6px; background:#17130f; min-width:0; }
+    .agent-card.running { border-left-color:#e2a84f; }
+    .agent-card.passed { border-left-color:#62b77b; }
+    .agent-card.failed { border-left-color:#e46e62; }
+    .agent-name { display:block; font-weight:700; overflow-wrap:anywhere; }
+    .agent-meta { color:var(--muted); font-size:.82rem; }
+    .agent-status { display:inline-block; margin-top:7px; font-size:.78rem; font-weight:700; text-transform:uppercase; letter-spacing:.06em; }
+    .failures { margin-top:18px; }
+    .failure-row { margin-top:9px; padding:12px; border:1px solid var(--line); border-radius:5px; background:#17130f; }
+    .failure-row strong { color:#f08d81; }
+    .failure-detail { margin:6px 0 0; white-space:pre-wrap; overflow-wrap:anywhere; font: .78rem/1.45 ui-monospace,Consolas,monospace; }
+    .office-status { color:var(--muted); font-size:.85rem; margin:10px 0 0; }
+    .relay-controls { display:flex; align-items:center; gap:9px; flex-wrap:wrap; margin-top:14px; }
+    .relay-controls input,.relay-controls select { min-width:180px; max-width:100%; padding:9px 10px; border:1px solid var(--line); border-radius:5px; background:#17130f; color:var(--ink); }
+    .relay-controls button.secondary { background:transparent; border:1px solid var(--line); color:var(--ink); }
+    .relay-info { color:var(--muted); font-size:.85rem; margin:8px 0 0; }
     footer { border-top:1px solid var(--line); margin-top:38px; padding-top:18px; color:var(--muted); font-size:.9rem; }
     footer a { color:var(--amber); }
-    @media (max-width:650px) { main { padding-top:42px; } .grid { grid-template-columns:1fr; } }
+    @media (max-width:650px) { main { padding-top:42px; } .grid { grid-template-columns:1fr; } .agent-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
   </style>
 </head>
 <body>
@@ -70,6 +91,25 @@
         <p>Video uploads are optional. YouTube OAuth credentials stay on your computer, and uploads default to unlisted.</p>
       </article>
     </section>
+    <article class="agent-office" aria-label="Local agent office">
+      <div class="dashboard-head">
+        <div><h2>Local agent office</h2><p>Live pipeline activity, refreshed every 30 seconds.</p></div>
+      </div>
+      <div class="active-topic" aria-live="polite"><strong>Current Active Topic</strong><span id="active-topic">Waiting for a local run</span></div>
+      <p class="office-status" id="office-status" role="status">Enter the dashboard token below to load local agent reports.</p>
+      <p class="relay-info" id="relay-info">Relay checkpoint has not reported yet.</p>
+      <div class="relay-controls" aria-label="Daily relay controls">
+        <button class="secondary" id="relay-pause" type="button">Pause</button>
+        <button class="secondary" id="relay-resume" type="button">Resume</button>
+        <select id="retry-role" aria-label="Role to retry"><option value="">Choose failed role</option></select>
+        <button class="secondary" id="relay-retry" type="button">Retry role</button>
+        <button class="secondary" id="relay-clear" type="button">Clear failure</button>
+        <input id="next-topic" type="text" maxlength="300" placeholder="Next topic override" aria-label="Next topic override">
+        <button id="relay-topic" type="button">Set next topic</button>
+      </div>
+      <div class="agent-grid" id="agent-grid" aria-live="polite"></div>
+      <section class="failures" aria-label="Failed jobs and recovery"><h2>Failed Jobs &amp; Recovery</h2><div id="failure-list"><p>No recent failures reported.</p></div></section>
+    </article>
     <article class="dashboard">
       <div class="dashboard-head">
         <div><h2>Channel progress</h2><p>Private dashboard. Enter the Worker dashboard token to load channel metrics.</p></div>
@@ -100,13 +140,63 @@
     const tokenInput = document.querySelector("#token");
     const statusLine = document.querySelector("#status");
     const metrics = document.querySelector("#metrics");
+    const officeStatus = document.querySelector("#office-status");
+    const agentGrid = document.querySelector("#agent-grid");
+    const failureList = document.querySelector("#failure-list");
+    const retryRole = document.querySelector("#retry-role");
     tokenInput.value = sessionStorage.getItem("awakening-dashboard-token") || "";
     const number = (value) => Number(value || 0).toLocaleString(undefined, { maximumFractionDigits: 1 });
+    function node(tag, className, text) {
+      const item = document.createElement(tag);
+      if (className) item.className = className;
+      if (text !== undefined && text !== null) item.textContent = text;
+      return item;
+    }
+    async function loadAgentStatus() {
+      const token = tokenInput.value.trim();
+      if (!token) return;
+      try {
+        const response = await fetch("/api/dashboard-status", { headers: { Authorization: `Bearer ${token}` } });
+        if (!response.ok) throw new Error(response.status === 401 ? "Dashboard token was not accepted." : "Agent reports could not be loaded.");
+        const data = await response.json();
+        const relay = data.relay_state || null;
+        const relayInProgress = relay && (relay.current_role || relay.failed_role || relay.paused);
+        document.querySelector("#active-topic").textContent = data.current_active_topic || (relayInProgress ? relay.active_topic : "No active topic right now");
+        if (relay) {
+          document.querySelector("#relay-info").textContent = `${relay.paused ? "Paused" : "Ready"} · ${relay.current_role ? `Current role: ${relay.current_role}` : relay.failed_role ? `Failed role: ${relay.failed_role}` : "Between roles"} · ${relay.completed_roles?.length || 0} roles complete this topic · ${relay.episodes_completed_this_week || 0} completed this week`;
+          if (relay.failed_role && ![...retryRole.options].some((option) => option.value === relay.failed_role)) retryRole.add(new Option(relay.failed_role, relay.failed_role));
+          if (relay.failed_role) retryRole.value = relay.failed_role;
+        }
+        agentGrid.replaceChildren();
+        for (const agent of data.agent_roster || []) {
+          const card = node("article", `agent-card ${agent.status}`);
+          card.append(node("span", "agent-name", agent.agent_name));
+          card.append(node("span", "agent-meta", `${agent.stage} · ${agent.current_topic || "No current topic"}`));
+          card.append(node("span", "agent-status", agent.status));
+          agentGrid.append(card);
+        }
+        failureList.replaceChildren();
+        if (!(data.recent_failures || []).length) {
+          failureList.append(node("p", "", "No recent failures reported."));
+        } else {
+          for (const failure of data.recent_failures) {
+            const row = node("article", "failure-row");
+            row.append(node("strong", "", failure.agent_name));
+            row.append(node("div", "agent-meta", `${failure.current_topic || "No topic"} · ${new Date(failure.timestamp).toLocaleString()}`));
+            row.append(node("div", "", failure.later_passed ? "Recovered: a later run passed." : "Not recovered yet."));
+            if (failure.error_detail || failure.message) row.append(node("pre", "failure-detail", failure.error_detail || failure.message));
+            failureList.append(row);
+          }
+        }
+        officeStatus.textContent = `Updated ${new Date().toLocaleTimeString()}.`;
+      } catch (error) { officeStatus.textContent = error.message; }
+    }
     async function loadMetrics() {
       const token = tokenInput.value.trim();
       if (!token) { statusLine.textContent = "Enter your dashboard token first."; return; }
       statusLine.textContent = "Loading channel metrics…";
       metrics.hidden = true;
+      loadAgentStatus();
       try {
         const response = await fetch("/api/status", { headers: { Authorization: `Bearer ${token}` } });
         if (!response.ok) {
@@ -134,9 +224,37 @@
         statusLine.textContent = `${data.channelTitle} · updated ${new Date(data.updatedAt).toLocaleString()}`;
       } catch (error) { statusLine.textContent = error.message; }
     }
+    async function sendRelayControl(action, extra = {}) {
+      const token = tokenInput.value.trim();
+      if (!token) { officeStatus.textContent = "Enter the dashboard token first."; return; }
+      try {
+        const response = await fetch("/api/relay/control", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ action, ...extra }),
+        });
+        if (!response.ok) throw new Error("Relay control was not accepted.");
+        officeStatus.textContent = "Control saved. The local runner applies it at its next check-in or role boundary.";
+        loadAgentStatus();
+      } catch (error) { officeStatus.textContent = error.message; }
+    }
     document.querySelector("#load").addEventListener("click", loadMetrics);
+    document.querySelector("#relay-pause").addEventListener("click", () => sendRelayControl("pause"));
+    document.querySelector("#relay-resume").addEventListener("click", () => sendRelayControl("resume"));
+    document.querySelector("#relay-clear").addEventListener("click", () => sendRelayControl("clear_failure"));
+    document.querySelector("#relay-retry").addEventListener("click", () => {
+      if (retryRole.value) sendRelayControl("retry_role", { role: retryRole.value });
+    });
+    document.querySelector("#relay-topic").addEventListener("click", () => {
+      const topic = document.querySelector("#next-topic").value.trim();
+      if (topic) sendRelayControl("set_topic", { topic });
+    });
+    tokenInput.addEventListener("input", () => {
+      if (tokenInput.value.trim()) loadAgentStatus();
+    });
     tokenInput.addEventListener("keydown", (event) => { if (event.key === "Enter") loadMetrics(); });
     if (tokenInput.value) loadMetrics();
+    window.setInterval(loadAgentStatus, 30000);
   </script>
 </body>
 </html>

@@ -90,7 +90,7 @@ def topic_queue():
     return lines
 
 
-def propose(history):
+def _propose(history):
     existing = topic_queue()
     proposed_path = ROOT / "proposed_topics.txt"
     prior = [x.strip() for x in proposed_path.read_text(encoding="utf-8").splitlines() if x.strip() and not x.startswith("#")]
@@ -116,6 +116,10 @@ def propose(history):
     history["next_topic_suggestion"] = fresh[0] if fresh else None
     (ROOT / "history.json").write_text(json.dumps(history, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     return fresh
+
+
+def propose(history):
+    return _propose(history)
 
 
 def build_script(episode, topic, title, next_title):
@@ -166,7 +170,8 @@ def download(url, path):
         path.write_bytes(r.read())
 
 
-def produce_media(package, slug):
+def produce_media(package, slug, topic):
+    from pipeline.reporter import run_reported
     outdir = ROOT / "output" / slug
     outdir.mkdir(parents=True, exist_ok=True)
     scenes = package.get("scenes") or [{"narration": a.get("narration", ""), "image_prompt": "A symbolic amber light in darkness"} for a in package.get("acts", [])]
@@ -177,14 +182,21 @@ def produce_media(package, slug):
         if not text:
             continue
         audio, image = outdir / f"scene_{i:02d}.mp3", outdir / f"scene_{i:02d}.jpg"
-        subprocess.run([sys.executable, "-m", "edge_tts", "--voice", voice, "--text", text, "--write-media", str(audio)], check=True)
+        if not audio.is_file() or audio.stat().st_size == 0:
+            run_reported("Voice Producer", "youtube", topic, subprocess.run,
+                         [sys.executable, "-m", "edge_tts", "--voice", voice, "--text", text, "--write-media", str(audio)], check=True)
         try:
-            download(image_url(scene.get("image_prompt", "symbolic dark amber documentary scene"), i), image)
+            if not image.is_file() or image.stat().st_size == 0:
+                run_reported("Visual Producer", "youtube", topic, download,
+                             image_url(scene.get("image_prompt", "symbolic dark amber documentary scene"), i), image)
         except Exception as exc:
             print(f"Visual download failed for scene {i}: {exc}; using generated color background")
             image = None
         duration = float(subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(audio)], text=True).strip())
         clip = outdir / f"clip_{i:02d}.mp4"
+        if clip.is_file() and clip.stat().st_size > 0:
+            clips.append(clip)
+            continue
         if image:
             cmd = ["ffmpeg", "-y", "-loop", "1", "-i", str(image), "-i", str(audio), "-t", str(duration), "-vf", "scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,zoompan=z='min(zoom+0.0004,1.08)':d=1:s=1280x720:fps=25,format=yuv420p", "-c:v", "libx264", "-preset", "veryfast", "-c:a", "aac", "-shortest", str(clip)]
         else:
@@ -194,75 +206,167 @@ def produce_media(package, slug):
     concat = outdir / "concat.txt"
     concat.write_text("\n".join("file '" + p.name.replace("'", "'\\''") + "'" for p in clips), encoding="utf-8")
     final = ROOT / "output" / f"{slug}.mp4"
-    subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat), "-c", "copy", str(final)], check=True)
+    if not final.is_file() or final.stat().st_size == 0:
+        subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat), "-c", "copy", str(final)], check=True)
     return final
+
+
+def _artifact_role(state, role, stage, topic, path, operation, decode, *args, **kwargs):
+    from pipeline.relay_state import run_role
+    path = Path(path)
+    if role in state["completed_roles"] and path.is_file():
+        return decode(path)
+    if role in state["completed_roles"]:
+        state["completed_roles"].remove(role)
+    def build_and_save():
+        value = operation(*args, **kwargs)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if decode is json.loads:
+            path.write_text(json.dumps(value, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        else:
+            path.write_text(str(value), encoding="utf-8")
+        return value
+    return run_role(state, role, stage, topic, build_and_save)
+
+
+def _read_text(path):
+    return Path(path).read_text(encoding="utf-8")
+
+
+def _consume_topic(topic):
+    path = ROOT / "topics.txt"
+    lines = path.read_text(encoding="utf-8").splitlines()
+    removed = False
+    kept = []
+    for line in lines:
+        if not removed and line.strip().casefold() == topic.strip().casefold():
+            removed = True
+            continue
+        kept.append(line)
+    if removed:
+        path.write_text("\n".join(kept).rstrip() + "\n", encoding="utf-8")
+
+
+def _process_episode(args, state, topic):
+    from pipeline.relay_state import run_role, save_state, start_topic
+    from pipeline.reporter import report_status
+    episode = args.episode.lower()
+    start_topic(state, topic, "youtube")
+    if state.get("next_topic_override") == topic:
+        state["next_topic_override"] = ""
+        save_state(state)
+    title = ORIGIN_TITLES.get(episode, topic)
+    slug = f"episode_{episode}_{slugify(title)}"
+    logdir = ROOT / "logs" / slug
+    logdir.mkdir(parents=True, exist_ok=True)
+    _, history = read_state()
+    next_title = history.get("next_chapter_title", "The Next Chapter")
+    draft = _artifact_role(state, "Documentary Scriptwriter", "youtube", topic, logdir / "draft.json",
+                           build_script, json.loads, episode, topic, title, next_title)
+    notes = _artifact_role(state, "Script Critic", "youtube", topic, logdir / "critique.txt", critique, _read_text, draft)
+    edited = _artifact_role(state, "Script Editor", "youtube", topic, logdir / "edited.json",
+                            edit_script, json.loads, draft, notes, episode)
+    final = _artifact_role(state, "Final Script Reviewer", "youtube", topic, logdir / "final.json",
+                           final_edit, json.loads, edited, episode)
+    chapter_dir = ROOT / "book_chapters" / ("00_origin" if episode in ("1a", "1b") else "01_episodes")
+    chapter_path = chapter_dir / f"{slug}.md"
+    if "Book Chapter Writer" not in state["completed_roles"]:
+        def write_chapter():
+            chapter_dir.mkdir(parents=True, exist_ok=True)
+            chapter_path.write_text(f"# {title}\n\n" + final.get("book_chapter_md", "") + "\n", encoding="utf-8")
+        run_role(state, "Book Chapter Writer", "book", topic, write_chapter)
+    video_path = ROOT / "output" / f"{slug}.mp4"
+    if "Video Assembler" in state["completed_roles"] and video_path.is_file():
+        video = video_path
+    else:
+        if "Video Assembler" in state["completed_roles"]:
+            state["completed_roles"].remove("Video Assembler")
+        video = run_role(state, "Video Assembler", "youtube", topic, produce_media, final, slug, topic)
+    item = next((entry for entry in history.get("episodes", []) if entry.get("slug") == slug), None)
+    if item is None:
+        item = {"episode": episode, "topic": topic, "title": title, "slug": slug,
+                "video": str(video.relative_to(ROOT)), "generated_at": datetime.now(timezone.utc).isoformat()}
+        history.setdefault("episodes", []).append(item)
+    if args.upload:
+        if "YouTube Uploader" not in state["completed_roles"] or not item.get("youtube_id"):
+            from pipeline.upload_youtube import upload
+            def upload_and_save():
+                video_id = upload(video, final["title"], final.get("description", ""), final.get("tags"), privacy="unlisted")
+                item["youtube_id"] = video_id
+                (ROOT / "history.json").write_text(json.dumps(history, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+                return video_id
+            run_role(state, "YouTube Uploader", "youtube", topic, upload_and_save)
+    history["last_generated_at"] = item["generated_at"]
+    history["next_chapter_title"] = final.get("next_chapter_title", next_title)
+    (ROOT / "history.json").write_text(json.dumps(history, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    if "__episode_published__" not in state["completed_roles"]:
+        state["completed_roles"].append("__episode_published__")
+        state["package_status"] = "published" if item.get("youtube_id") else "ready"
+        state["episodes_completed_this_week"] = int(state.get("episodes_completed_this_week", 0)) + 1
+        state["last_completed_topic"] = topic
+        _consume_topic(topic)
+        state["active_topic"] = ""
+        state["current_role"] = ""
+        state["failed_role"] = ""
+        state["last_error"] = ""
+        state["completed_roles"] = []
+        save_state(state)
+    report_status("Episode Package", "youtube", topic, "passed", f"Package {state.get('package_status', 'ready')}")
+    print(f"Created {video}")
 
 
 def main():
     load_env()
     parser = argparse.ArgumentParser()
-    parser.add_argument("--episode", required=True, help="1a, 1b, or episode number (2+)")
+    parser.add_argument("--episode", default="2", help="1a, 1b, or episode number (2+); defaults to 2 for the daily relay")
     parser.add_argument("--topic")
     parser.add_argument("--batch", type=int, default=1)
-    parser.add_argument("--force", action="store_true")
+    parser.add_argument("--force", action="store_true", help="Retained for compatibility; daily relay no longer uses a weekly cooldown")
     parser.add_argument("--propose-topics", action="store_true")
     parser.add_argument("--upload", action="store_true")
     args = parser.parse_args()
-    _, history = read_state()
-    if args.propose_topics:
-        print("Suggested topics:", propose(history))
-        if not args.topic and not topic_queue():
-            return
     if args.batch < 1:
         raise SystemExit("--batch must be at least 1")
-    last = history.get("last_generated_at")
-    if not args.force and last:
-        elapsed = (datetime.now(timezone.utc) - datetime.fromisoformat(last)).total_seconds()
-        if elapsed < 7 * 86400:
-            raise SystemExit("Weekly cooldown is active. Use --force to bypass it.")
-    episode = args.episode.lower()
-    for index in range(args.batch):
+    from pipeline.relay_state import RelayRoleFailed, load_state, run_role, save_state, start_topic, sync_controls, wait_if_paused
+    state = load_state()
+    sync_controls(state)
+    try:
+        wait_if_paused(state)
         _, history = read_state()
-        topic = args.topic or (ORIGIN_TITLES.get(episode) if episode in ORIGIN_TITLES else (topic_queue()[0] if topic_queue() else None))
-        if not topic:
-            print("No queued topic. Proposing evergreen topics now.")
-            time.sleep(15)
-            propose(history)
-            topic = topic_queue()[0]
-        title = ORIGIN_TITLES.get(episode, topic)
-        slug = f"episode_{episode}_{slugify(title)}"
-        logdir = ROOT / "logs" / slug
-        logdir.mkdir(parents=True, exist_ok=True)
-        next_title = history.get("next_chapter_title", "The Next Chapter")
-        draft = build_script(episode, topic, title, next_title)
-        (logdir / "draft.json").write_text(json.dumps(draft, indent=2, ensure_ascii=False), encoding="utf-8")
-        notes = critique(draft)
-        (logdir / "critique.txt").write_text(notes, encoding="utf-8")
-        edited = edit_script(draft, notes, episode)
-        (logdir / "edited.json").write_text(json.dumps(edited, indent=2, ensure_ascii=False), encoding="utf-8")
-        final = final_edit(edited, episode)
-        (logdir / "final.json").write_text(json.dumps(final, indent=2, ensure_ascii=False), encoding="utf-8")
-        chapter_dir = ROOT / "book_chapters" / ("00_origin" if episode in ("1a", "1b") else "01_episodes")
-        chapter_dir.mkdir(parents=True, exist_ok=True)
-        chapter_path = chapter_dir / f"{slug}.md"
-        chapter_path.write_text(f"# {title}\n\n" + final.get("book_chapter_md", "") + "\n", encoding="utf-8")
-        video = produce_media(final, slug)
-        item = {"episode": episode, "topic": topic, "title": title, "slug": slug, "video": str(video.relative_to(ROOT)), "generated_at": datetime.now(timezone.utc).isoformat()}
-        history.setdefault("episodes", []).append(item)
-        history["last_generated_at"] = item["generated_at"]
-        history["next_chapter_title"] = final.get("next_chapter_title", next_title)
-        (ROOT / "history.json").write_text(json.dumps(history, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        if args.upload:
-            from pipeline.upload_youtube import upload
-            video_id = upload(video, final["title"], final.get("description", ""), final.get("tags"), privacy="unlisted")
-            item["youtube_id"] = video_id
-        print(f"Created {video}")
-        if index + 1 < args.batch:
-            time.sleep(15)
-    # Unattended topic handoff; append proposal only when no manual queue override exists.
-    time.sleep(15)
-    _, history = read_state()
-    print("Next topic suggestion:", propose(history)[0])
+        if args.propose_topics:
+            start_topic(state, "topic proposal", "utility")
+            path = ROOT / "proposed_topics.txt"
+            proposed = run_role(state, "Topic Proposer", "utility", "topic proposal", propose, history,
+                                skip_value=[line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip() and not line.startswith("#")] if path.is_file() else [])
+            print("Suggested topics:", proposed)
+            return
+        episode = args.episode.lower()
+        for _ in range(args.batch):
+            sync_controls(state)
+            active = state.get("active_topic") if state.get("workflow") == "youtube" else ""
+            if args.topic:
+                topic = args.topic
+            elif active and state.get("failed_role"):
+                topic = active
+            elif state.get("next_topic_override"):
+                topic = state["next_topic_override"]
+            elif active and "__episode_published__" not in state.get("completed_roles", []):
+                topic = active
+            else:
+                topic = ORIGIN_TITLES.get(episode) or (topic_queue()[0] if topic_queue() else "")
+            if not topic:
+                start_topic(state, "topic proposal", "utility")
+                proposed = run_role(state, "Topic Proposer", "utility", "topic proposal", propose, history, skip_value=[])
+                topic = proposed[0] if proposed else (topic_queue()[0] if topic_queue() else "")
+                if not topic:
+                    print("No topic is available; relay checkpoint retained.")
+                    return
+            _process_episode(args, state, topic)
+            args.topic = None
+    except RelayRoleFailed as error:
+        print(str(error))
+        print("The relay saved this role and will resume from it on the next daily run.")
+        return
 
 
 if __name__ == "__main__":

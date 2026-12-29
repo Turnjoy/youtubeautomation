@@ -8,7 +8,7 @@ Local, review-first production tools for Awakening (`@Awakening-f1x`). Generatio
 2. Install dependencies with `python -m pip install -r requirements.txt`.
 3. Copy `.env.example` to `.env` and set `GEMINI_API_KEY`. This project reads one key only; voice and expected YouTube channel ID are optional.
 4. Generate the origin anchor with `python run.py --episode 1a --force`, then its continuation with `python run.py --episode 1b --force`. Standard episodes use `python run.py --episode 2`. A queued topic is selected automatically; `--topic "Your approved topic"` overrides it.
-5. Review `logs/<slug>/final.json`, `book_chapters/`, and `output/<slug>.mp4`. The normal weekly cooldown is bypassed with `--force`; `--batch N` creates N videos.
+5. Review `logs/<slug>/final.json`, `book_chapters/`, and `output/<slug>.mp4`. The relay checkpoints completed roles locally and resumes failed work on its next run; `--batch N` can complete multiple queued topics.
 6. Compile the book with `python compile_book.py`. The compiler expands chapter drafts using the same Gemini key, creates `build/style_spec.json`, and produces `build/Awakening_Volume_1.pdf` with a contents page. Volume length grows with developed chapter material over the planned 3–6 week schedule.
 
 ## Optional YouTube upload
@@ -32,8 +32,29 @@ The Worker evaluates the channel's long-form watch-hour route toward early YPP a
 
 The Worker deploys to a `workers.dev` URL. The original Pages hostname cannot be transferred to a Worker; keep it as a redirect or use the new Worker URL. The local video renderer remains separate because it needs FFmpeg and edge-tts.
 
+## Local agent status office
+
+The dashboard includes a live office for fifteen named pipeline roles covering topic proposals, video production, YouTube uploads, and book compilation. Roles report `running`, `passed`, or `failed` to the existing Worker KV namespace. The dashboard refreshes every 30 seconds and uses the same private `DASHBOARD_TOKEN` as the channel metrics panel. Recent failures show whether a later run by the same role on the same topic passed.
+
+Set these values in `.env` for local reporting:
+
+```dotenv
+WORKER_URL=https://awakening-youtube-monitor.turnjoyawakening.workers.dev
+REPORT_API_SECRET=<same private value as REPORT_API_SECRET in .worker-secrets.json>
+```
+
+The report secret is installed on the Worker by deploying `.worker-secrets.json`; keep both `.env` and `.worker-secrets.json` out of Git. Reporting runs in a small background thread, has a short network timeout, and silently skips reports when offline or unconfigured so local generation can continue. `POST /api/report` uses the report secret. `GET /api/dashboard-status` uses the dashboard token and returns the current topic, roster, recent failures, and the last 50 runs.
+
 ## Topic handoff
 
 `--propose-topics` asks Gemini Flash-Lite for evergreen candidates and writes `proposed_topics.txt`. New candidates are appended to `topics.txt` unless `manual_override_queued` is set to `true` in `history.json`. After each completed video, the pipeline proposes the next topic automatically.
 
 Episode 1A uses the locked title “Humanity Once Lived Free.” Keep episode 1A and 1B book files in `book_chapters/00_origin/`; later episodes belong in `book_chapters/01_episodes/`. The compiler combines origin files into Chapter 1 and checks that no Awakening section appears there. External services are called directly from the user's machine; availability and free-tier limits are controlled by their providers.
+
+## Daily relay and dashboard controls
+
+`run_daily.bat` launches `python run.py --episode 2` and writes one dated log per run under `logs/scheduler/`. The local checkpoint is `state/relay_state.json`; both `state/` and `logs/` are ignored by Git. The checkpoint tracks the active topic, role progress, pause state, failures, topic override, and weekly completion count. Failed roles stop the current run and resume at that role on a later run. The book compiler uses the same checkpoint file and caches expanded chapters so it can resume after interruption.
+
+The dashboard can pause or resume the relay, retry a selected failed role, queue the next topic, or clear the displayed failure. Controls are authenticated with the existing dashboard token and are applied by the local runner at role boundaries. The runner needs the existing `WORKER_URL`, `REPORT_API_SECRET`, and local `.worker-secrets.json` dashboard token to sync checkpoint state and fetch controls; if the Worker is offline, local checkpointing still works and remote controls are picked up at the next connection.
+
+The GitHub Actions workflow `.github/workflows/daily-relay.yml` runs at 05:00 UTC and on pushes to `main` or manual dispatch. It installs FFmpeg and Python dependencies, then restores and saves the checkpoint, topic queue, history, book inputs, and generated role artifacts in the Actions cache. Add these repository secrets: `GEMINI_API_KEY`, `WORKER_URL`, `REPORT_API_SECRET`, and `DASHBOARD_TOKEN`. For optional YouTube upload, also add `YOUTUBE_CLIENT_SECRET_JSON` and `YOUTUBE_TOKEN_JSON`, then set the repository variable `UPLOAD_TO_YOUTUBE` to `true`; uploads remain unlisted through the existing pipeline. OAuth JSON is materialized only in ignored runtime files and is never committed.

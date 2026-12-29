@@ -5,7 +5,8 @@ token.json
 output/
 build/
 dist/
-logs/*/
+logs/
+state/
 __pycache__/
 *.py[cod]
 *.tmp

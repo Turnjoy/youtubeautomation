@@ -27,6 +27,39 @@ type Metrics = {
 const TZ = "Africa/Lagos";
 const GOOD_POST_MULTIPLIER = 1.5;
 const MAX_DAILY_POST_CHECKS = 1;
+const AGENT_ROSTER = [
+  { agent_name: "Topic Proposer", stage: "utility" },
+  { agent_name: "Documentary Scriptwriter", stage: "youtube" },
+  { agent_name: "Script Critic", stage: "youtube" },
+  { agent_name: "Script Editor", stage: "youtube" },
+  { agent_name: "Final Script Reviewer", stage: "youtube" },
+  { agent_name: "Book Chapter Writer", stage: "book" },
+  { agent_name: "Voice Producer", stage: "youtube" },
+  { agent_name: "Visual Producer", stage: "youtube" },
+  { agent_name: "Video Assembler", stage: "youtube" },
+  { agent_name: "YouTube Uploader", stage: "youtube" },
+  { agent_name: "Book Typography Designer", stage: "book" },
+  { agent_name: "Book Chapter Expander", stage: "book" },
+  { agent_name: "Book Art Auditor", stage: "book" },
+  { agent_name: "Book Layout Designer", stage: "book" },
+  { agent_name: "Book PDF Compiler", stage: "book" },
+] as const;
+
+type AgentLog = {
+  id: string;
+  timestamp: string;
+  agent_name: string;
+  stage: "youtube" | "book" | "utility";
+  current_topic: string;
+  status: "running" | "passed" | "failed";
+  message: string;
+  error_detail: string;
+  retry_passed: boolean;
+};
+
+const AGENT_LOG_PREFIX = "agent-run:";
+const AGENT_LOG_LIMIT = 500;
+const MAX_REPORT_MESSAGE = 2000;
 
 function dateOnly(date: Date): string {
   return date.toISOString().slice(0, 10);
@@ -81,6 +114,148 @@ async function authorized(request: Request): Promise<boolean> {
   const header = request.headers.get("Authorization") ?? "";
   const provided = header.startsWith("Bearer ") ? header.slice(7) : "";
   return Boolean(provided && env.DASHBOARD_TOKEN && (await sameSecret(provided, env.DASHBOARD_TOKEN)));
+}
+
+async function reportAuthorized(request: Request): Promise<boolean> {
+  const header = request.headers.get("Authorization") ?? "";
+  const provided = header.startsWith("Bearer ") ? header.slice(7) : "";
+  return Boolean(provided && env.REPORT_API_SECRET && (await sameSecret(provided, env.REPORT_API_SECRET)));
+}
+
+function agentLogKey(timestamp: string, id: string): string {
+  return `${AGENT_LOG_PREFIX}${Date.parse(timestamp).toString().padStart(13, "0")}:${id}`;
+}
+
+async function listAgentLogs(limit = AGENT_LOG_LIMIT): Promise<AgentLog[]> {
+  const listing = await env.STATE.list({ prefix: AGENT_LOG_PREFIX, limit: AGENT_LOG_LIMIT });
+  const keys = listing.keys.slice(-limit).reverse();
+  const entries = await Promise.all(keys.map((key) => env.STATE.get<AgentLog>(key.name, "json")));
+  return entries.filter((entry): entry is AgentLog => entry !== null);
+}
+
+async function saveAgentReport(request: Request): Promise<Response> {
+  if (!env.REPORT_API_SECRET) return Response.json({ error: "Report endpoint is not configured" }, { status: 503 });
+  if (!(await reportAuthorized(request))) return Response.json({ error: "Unauthorized" }, { status: 401 });
+  let data: Record<string, unknown>;
+  try {
+    data = (await request.json()) as Record<string, unknown>;
+  } catch {
+    return Response.json({ error: "Expected a JSON report" }, { status: 400 });
+  }
+  const agentName = typeof data.agent_name === "string" ? data.agent_name.trim().slice(0, 80) : "";
+  const stage = data.stage;
+  const status = data.status;
+  if (!agentName || !["youtube", "book", "utility"].includes(String(stage)) || !["running", "passed", "failed"].includes(String(status))) {
+    return Response.json({ error: "agent_name, stage, or status is invalid" }, { status: 400 });
+  }
+  const topic = typeof data.current_topic === "string" ? data.current_topic.slice(0, 300) : "";
+  const message = typeof data.message === "string" ? data.message.slice(0, MAX_REPORT_MESSAGE) : "";
+  const timestamp = new Date().toISOString();
+  const log: AgentLog = {
+    id: crypto.randomUUID(),
+    timestamp,
+    agent_name: agentName,
+    stage: stage as AgentLog["stage"],
+    current_topic: topic,
+    status: status as AgentLog["status"],
+    message,
+    error_detail: status === "failed" ? message : "",
+    retry_passed: false,
+  };
+  const key = agentLogKey(timestamp, log.id);
+  await env.STATE.put(key, JSON.stringify(log));
+  await env.STATE.put(`agent-latest:${encodeURIComponent(agentName)}`, JSON.stringify(log));
+
+  if (log.status === "passed" && topic) {
+    const previous = await env.STATE.list({ prefix: AGENT_LOG_PREFIX, limit: AGENT_LOG_LIMIT });
+    const candidates = previous.keys.slice(-100).filter((item) => item.name !== key);
+    const priorLogs = await Promise.all(candidates.map((item) => env.STATE.get<AgentLog>(item.name, "json")));
+    const recovered = priorLogs.filter((item): item is AgentLog => Boolean(
+      item && item.status === "failed" && !item.retry_passed && item.agent_name === agentName && item.current_topic === topic && item.timestamp < timestamp,
+    ));
+    await Promise.all(recovered.map((item) => env.STATE.put(agentLogKey(item.timestamp, item.id), JSON.stringify({ ...item, retry_passed: true }))));
+  }
+
+  const all = await env.STATE.list({ prefix: AGENT_LOG_PREFIX, limit: 1000 });
+  if (all.keys.length > AGENT_LOG_LIMIT) {
+    await Promise.all(all.keys.slice(0, all.keys.length - AGENT_LOG_LIMIT).map((item) => env.STATE.delete(item.name)));
+  }
+  return Response.json({ accepted: true, id: log.id }, { status: 202, headers: { "Cache-Control": "no-store" } });
+}
+
+async function dashboardAgentStatus(): Promise<Response> {
+  const roster = await Promise.all(AGENT_ROSTER.map(async (agent) => {
+    const latest = await env.STATE.get<AgentLog>(`agent-latest:${encodeURIComponent(agent.agent_name)}`, "json");
+    const staleRunning = latest?.status === "running" && Date.now() - Date.parse(latest.timestamp) > 24 * 60 * 60 * 1000;
+    return { ...agent, status: staleRunning ? "idle" : latest?.status ?? "idle", current_topic: latest?.current_topic ?? "", timestamp: latest?.timestamp ?? null, message: latest?.message ?? "", retry_passed: latest?.retry_passed ?? false };
+  }));
+  const logs = await listAgentLogs(100);
+  const active = roster
+    .filter((agent) => agent.status === "running" && agent.current_topic)
+    .sort((left, right) => Date.parse(right.timestamp ?? "") - Date.parse(left.timestamp ?? ""))[0];
+  const recentFailures = logs.filter((entry) => entry.status === "failed").slice(0, 20).map((entry) => ({
+    ...entry,
+    later_passed: entry.retry_passed,
+  }));
+  const relayState = await env.STATE.get<Record<string, unknown>>("relay-state", "json");
+  const relayControl = await env.STATE.get<Record<string, unknown>>("relay-control", "json");
+  return Response.json({
+    current_active_topic: active?.current_topic ?? null,
+    agent_roster: roster,
+    recent_failures: recentFailures,
+    run_history: logs.slice(0, 50),
+    relay_state: relayState,
+    relay_control: relayControl,
+  }, { headers: { "Cache-Control": "private, max-age=20" } });
+}
+
+async function relayEndpoint(request: Request, url: URL): Promise<Response> {
+  if (url.pathname === "/api/relay" && request.method === "GET") {
+    if (!(await authorized(request))) return Response.json({ error: "Unauthorized" }, { status: 401 });
+    const [relayState, control] = await Promise.all([
+      env.STATE.get<Record<string, unknown>>("relay-state", "json"),
+      env.STATE.get<Record<string, unknown>>("relay-control", "json"),
+    ]);
+    return Response.json({ relay_state: relayState, control }, { headers: { "Cache-Control": "no-store" } });
+  }
+  if (url.pathname === "/api/relay/state" && request.method === "POST") {
+    if (!env.REPORT_API_SECRET) return Response.json({ error: "Report endpoint is not configured" }, { status: 503 });
+    if (!(await reportAuthorized(request))) return Response.json({ error: "Unauthorized" }, { status: 401 });
+    let data: Record<string, unknown>;
+    try { data = (await request.json()) as Record<string, unknown>; }
+    catch { return Response.json({ error: "Expected a JSON relay state" }, { status: 400 }); }
+    if (!data.relay_state || typeof data.relay_state !== "object" || Array.isArray(data.relay_state)) {
+      return Response.json({ error: "relay_state is required" }, { status: 400 });
+    }
+    await env.STATE.put("relay-state", JSON.stringify(data.relay_state));
+    return Response.json({ accepted: true }, { status: 202, headers: { "Cache-Control": "no-store" } });
+  }
+  if (url.pathname === "/api/relay/control" && request.method === "POST") {
+    if (!(await authorized(request))) return Response.json({ error: "Unauthorized" }, { status: 401 });
+    let data: Record<string, unknown>;
+    try { data = (await request.json()) as Record<string, unknown>; }
+    catch { return Response.json({ error: "Expected a JSON control action" }, { status: 400 }); }
+    const action = data.action;
+    if (!["pause", "resume", "retry_role", "set_topic", "clear_failure"].includes(String(action))) {
+      return Response.json({ error: "Unknown relay action" }, { status: 400 });
+    }
+    const prior = await env.STATE.get<Record<string, unknown>>("relay-control", "json");
+    const revision = Number(prior?.revision ?? 0) + 1;
+    const next: Record<string, unknown> = { action, revision, updated_at: new Date().toISOString() };
+    if (action === "retry_role") {
+      const role = typeof data.role === "string" ? data.role : "";
+      if (!AGENT_ROSTER.some((agent) => agent.agent_name === role)) return Response.json({ error: "Unknown role" }, { status: 400 });
+      next.role = role;
+    }
+    if (action === "set_topic") {
+      const topic = typeof data.topic === "string" ? data.topic.trim().slice(0, 300) : "";
+      if (!topic) return Response.json({ error: "A topic is required" }, { status: 400 });
+      next.topic = topic;
+    }
+    await env.STATE.put("relay-control", JSON.stringify(next));
+    return Response.json({ accepted: true, control: next }, { headers: { "Cache-Control": "no-store" } });
+  }
+  return Response.json({ error: "Not found" }, { status: 404 });
 }
 
 async function accessToken(): Promise<string> {
@@ -368,6 +543,19 @@ export default {
     if (url.pathname === "/api/health") {
       return Response.json({ service: "awakening-youtube-monitor", connected: configured() });
     }
+    if (url.pathname === "/api/report" && request.method === "POST") {
+      return saveAgentReport(request);
+    }
+    if (url.pathname === "/api/dashboard-status" && request.method === "GET") {
+      if (!(await authorized(request))) return Response.json({ error: "Unauthorized" }, { status: 401 });
+      try {
+        return await dashboardAgentStatus();
+      } catch (error) {
+        console.error(JSON.stringify({ event: "agent_dashboard_failed", error: error instanceof Error ? error.message : String(error) }));
+        return Response.json({ error: "Could not load agent status" }, { status: 502 });
+      }
+    }
+    if (url.pathname.startsWith("/api/relay")) return relayEndpoint(request, url);
     if (url.pathname === "/api/status") {
       if (!configured()) return Response.json({ connected: false, setupRequired: true }, { status: 503 });
       if (!(await authorized(request))) return Response.json({ error: "Unauthorized" }, { status: 401 });
