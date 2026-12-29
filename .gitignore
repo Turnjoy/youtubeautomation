@@ -1,8 +1,10 @@
 .env
 client_secret.json
 token.json
+.worker-secrets.json
 output/
 build/
+dist/
 logs/*/
 __pycache__/
 *.py[cod]
@@ -15,3 +17,11 @@ __pycache__/
 *.jpg
 *.jpeg
 *.webp
+
+# wrangler files
+.wrangler
+.dev.vars*
+!.dev.vars.example
+!.env.example
+.cloudflare/
+node_modules/

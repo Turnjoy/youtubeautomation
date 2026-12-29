@@ -15,6 +15,23 @@ Local, review-first production tools for Awakening (`@Awakening-f1x`). Generatio
 
 Create a YouTube Data API OAuth 2.0 **Desktop app** credential file named `client_secret.json` in the repository root, then use `python run.py --episode 2 --upload`. The browser OAuth flow stores `token.json` locally. Upload privacy is unlisted. Set `YOUTUBE_EXPECTED_CHANNEL_ID` in `.env` to enforce an expected channel ID.
 
+## Cloudflare YouTube monitor
+
+The Cloudflare Worker serves the dashboard, checks channel metrics daily at 23:00 Africa/Lagos time, sends one email when a post's first-seven-day views reach 1.5x the median of at least three previously scored posts, and emails a report on the last calendar day of each month. It reports subscribers, public uploads in the last 90 days, estimated watch hours in the last 365 days, recent views, and estimated revenue when YouTube exposes revenue data. The metrics are progress indicators; YouTube Studio's Earn tab is authoritative for eligibility.
+
+The monitor uses the YouTube Data API, YouTube Analytics API, and Gmail API. In Google Cloud, enable those APIs and make an OAuth Desktop app credential file named `client_secret.json`. Then create Worker secrets and a private dashboard token locally:
+
+```powershell
+python pipeline/authorize_worker.py --report-email you@example.com
+cf deploy --secrets-file .worker-secrets.json
+```
+
+The OAuth approval requests `youtube.readonly`, `youtube.upload`, `yt-analytics.readonly`, `yt-analytics-monetary.readonly`, and `gmail.send`. Keep `.worker-secrets.json` private; it is ignored by Git. The script prints a dashboard token once. Enter that token in the dashboard to view channel metrics. The email is sent from the Google account authorized in the browser; `--report-email` is the destination.
+
+The Worker evaluates the channel's long-form watch-hour route toward early YPP access (500 subscribers, 3 public uploads, 3,000 watch hours) and watch-page ad revenue (1,000 subscribers, 4,000 watch hours). Country and policy requirements, valid public watch hours, Shorts alternatives, and final YouTube approval are not fully represented by these API metrics. Revenue uses YouTube's estimated USD metric and can change after month-end.
+
+The Worker deploys to a `workers.dev` URL. The original Pages hostname cannot be transferred to a Worker; keep it as a redirect or use the new Worker URL. The local video renderer remains separate because it needs FFmpeg and edge-tts.
+
 ## Topic handoff
 
 `--propose-topics` asks Gemini Flash-Lite for evergreen candidates and writes `proposed_topics.txt`. New candidates are appended to `topics.txt` unless `manual_override_queued` is set to `true` in `history.json`. After each completed video, the pipeline proposes the next topic automatically.

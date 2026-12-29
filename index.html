@@ -26,6 +26,20 @@
     li { padding:4px 0; }
     code { color:#f4d39e; background:#30261b; padding:2px 5px; border-radius:3px; overflow-wrap:anywhere; }
     .note { margin-top:18px; padding:15px 18px; border-left:3px solid var(--amber); background:#211b15; }
+    .dashboard { margin-top:18px; }
+    .dashboard-head { display:flex; align-items:center; justify-content:space-between; gap:16px; flex-wrap:wrap; }
+    .token-row { display:flex; gap:8px; flex-wrap:wrap; }
+    input { min-width:min(320px,65vw); padding:10px 12px; border:1px solid var(--line); border-radius:5px; background:#17130f; color:var(--ink); }
+    button { border:0; border-radius:5px; padding:10px 14px; background:var(--amber); color:#17130f; font:inherit; font-weight:700; cursor:pointer; }
+    .stats { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; margin-top:18px; }
+    .stat { padding:14px; border:1px solid var(--line); border-radius:6px; background:#17130f; }
+    .stat strong { display:block; color:var(--ink); font-size:1.4rem; }
+    .stat span { color:var(--muted); font-size:.88rem; }
+    .progress-list { margin-top:18px; display:grid; gap:14px; }
+    .progress-line { display:grid; grid-template-columns:minmax(150px,1fr) 3fr auto; gap:12px; align-items:center; color:var(--muted); font-size:.9rem; }
+    .track { height:8px; overflow:hidden; background:#3a2e21; border-radius:5px; }
+    .fill { height:100%; background:var(--amber); width:0; }
+    #status { color:var(--muted); margin:12px 0 0; }
     footer { border-top:1px solid var(--line); margin-top:38px; padding-top:18px; color:var(--muted); font-size:.9rem; }
     footer a { color:var(--amber); }
     @media (max-width:650px) { main { padding-top:42px; } .grid { grid-template-columns:1fr; } }
@@ -56,8 +70,73 @@
         <p>Video uploads are optional. YouTube OAuth credentials stay on your computer, and uploads default to unlisted.</p>
       </article>
     </section>
-    <p class="note">This page is the project guide. Video generation, voice synthesis, and PDF compilation run locally and are not hosted by this website.</p>
+    <article class="dashboard">
+      <div class="dashboard-head">
+        <div><h2>Channel progress</h2><p>Private dashboard. Enter the Worker dashboard token to load channel metrics.</p></div>
+        <div class="token-row"><input id="token" type="password" autocomplete="current-password" placeholder="Dashboard token" aria-label="Dashboard token"><button id="load">Load metrics</button></div>
+      </div>
+      <p id="status" role="status">Metrics are private and load only after the Worker is connected to YouTube.</p>
+      <div id="metrics" hidden>
+        <div class="stats">
+          <div class="stat"><strong id="subs">—</strong><span>Subscribers</span></div>
+          <div class="stat"><strong id="hours">—</strong><span>Estimated watch hours · 365 days</span></div>
+          <div class="stat"><strong id="revenue">—</strong><span>Estimated revenue · current month</span></div>
+          <div class="stat"><strong id="views">—</strong><span>Views · last 30 days</span></div>
+          <div class="stat"><strong id="gained">—</strong><span>Subscribers gained · last 30 days</span></div>
+          <div class="stat"><strong id="uploads">—</strong><span>Public uploads · last 90 days</span></div>
+        </div>
+        <div class="progress-list">
+          <div class="progress-line"><span>Early YPP access</span><div class="track"><div class="fill" id="early"></div></div><strong id="early-label">—</strong></div>
+          <div class="progress-line"><span>Watch-page ad threshold</span><div class="track"><div class="fill" id="ads"></div></div><strong id="ads-label">—</strong></div>
+        </div>
+        <p id="revenue-note"></p>
+      </div>
+    </article>
+    <p class="note">The Worker checks YouTube once a day. It emails when a post’s first-seven-day views reach 1.5× the median of earlier scored posts, and sends a month-end report in Africa/Lagos time. Studio’s Earn tab remains authoritative for actual monetization eligibility.</p>
+    <p class="note">Video generation and voice synthesis still run locally. The Worker monitors channel metrics and sends reports; it does not render videos or upload local files.</p>
     <footer>Built for Awakening. Start with the <a href="https://github.com/Turnjoy/youtubeautomation">source and full documentation</a>.</footer>
   </main>
+  <script>
+    const tokenInput = document.querySelector("#token");
+    const statusLine = document.querySelector("#status");
+    const metrics = document.querySelector("#metrics");
+    tokenInput.value = sessionStorage.getItem("awakening-dashboard-token") || "";
+    const number = (value) => Number(value || 0).toLocaleString(undefined, { maximumFractionDigits: 1 });
+    async function loadMetrics() {
+      const token = tokenInput.value.trim();
+      if (!token) { statusLine.textContent = "Enter your dashboard token first."; return; }
+      statusLine.textContent = "Loading channel metrics…";
+      metrics.hidden = true;
+      try {
+        const response = await fetch("/api/status", { headers: { Authorization: `Bearer ${token}` } });
+        if (!response.ok) {
+          const message = response.status === 503 ? "Worker secrets are not configured yet." : response.status === 401 ? "That dashboard token was not accepted." : "YouTube metrics could not be loaded.";
+          throw new Error(message);
+        }
+        const data = await response.json();
+        sessionStorage.setItem("awakening-dashboard-token", token);
+        document.querySelector("#subs").textContent = number(data.subscribers);
+        document.querySelector("#hours").textContent = number(data.watchHours365Days);
+        document.querySelector("#revenue").textContent = data.revenueMonthToDateUsd === null ? "Not available" : new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" }).format(data.revenueMonthToDateUsd);
+        document.querySelector("#views").textContent = number(data.views30Days);
+        document.querySelector("#gained").textContent = number(data.subscribersGained30Days);
+        document.querySelector("#uploads").textContent = number(data.publicUploads90Days);
+        const early = data.monetization.earlyProgram;
+        const earlyPct = Math.min(early.subscribers, early.uploads, early.watchHours);
+        const ads = data.monetization.adRevenue;
+        const adsPct = Math.min(ads.subscribers, ads.watchHours);
+        document.querySelector("#early").style.width = `${earlyPct}%`;
+        document.querySelector("#early-label").textContent = `${earlyPct.toFixed(1)}%`;
+        document.querySelector("#ads").style.width = `${adsPct}%`;
+        document.querySelector("#ads-label").textContent = `${adsPct.toFixed(1)}%`;
+        document.querySelector("#revenue-note").textContent = data.revenueNote;
+        metrics.hidden = false;
+        statusLine.textContent = `${data.channelTitle} · updated ${new Date(data.updatedAt).toLocaleString()}`;
+      } catch (error) { statusLine.textContent = error.message; }
+    }
+    document.querySelector("#load").addEventListener("click", loadMetrics);
+    tokenInput.addEventListener("keydown", (event) => { if (event.key === "Enter") loadMetrics(); });
+    if (tokenInput.value) loadMetrics();
+  </script>
 </body>
 </html>
