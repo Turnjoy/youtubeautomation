@@ -33,7 +33,12 @@ def _send_reports() -> None:
             request = urllib.request.Request(
                 f"{base_url}{path}",
                 data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-                headers={"Authorization": f"Bearer {secret}", "Content-Type": "application/json"},
+                headers={
+                    "Authorization": f"Bearer {secret}",
+                    "Accept": "application/json",
+                    "Content-Type": "application/json",
+                    "User-Agent": "Awakening-Relay/1.0",
+                },
                 method="POST",
             )
             with urllib.request.urlopen(request, timeout=1.5):
@@ -123,7 +128,14 @@ def get_relay_control() -> dict[str, object] | None:
     if not base_url or not token:
         return None
     try:
-        request = urllib.request.Request(f"{base_url}/api/relay", headers={"Authorization": f"Bearer {token}"})
+        request = urllib.request.Request(
+            f"{base_url}/api/relay",
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Accept": "application/json",
+                "User-Agent": "Awakening-Relay/1.0",
+            },
+        )
         with urllib.request.urlopen(request, timeout=2.0) as response:
             body = json.loads(response.read())
             return body.get("control") if isinstance(body, dict) else None

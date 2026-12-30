@@ -41,7 +41,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 240
     env:
-      WORKER_URL: ${{ secrets.WORKER_URL }}
+      WORKER_URL: https://awakening-youtube-monitor.turnjoyawakening.workers.dev
       REPORT_API_SECRET: ${{ secrets.REPORT_API_SECRET }}
       DASHBOARD_TOKEN: ${{ secrets.DASHBOARD_TOKEN }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -81,7 +81,7 @@ jobs:
       - name: Validate required GitHub Secrets
         run: |
           missing=()
-          for name in GEMINI_API_KEY WORKER_URL REPORT_API_SECRET DASHBOARD_TOKEN; do
+          for name in GEMINI_API_KEY REPORT_API_SECRET DASHBOARD_TOKEN; do
             if [[ -z "${!name}" ]]; then
               missing+=("$name")
             fi
@@ -90,6 +90,44 @@ jobs:
             echo "::error::Add these GitHub repository secrets before running the relay: ${missing[*]}"
             exit 1
           fi
+
+      - name: Verify Worker reporter configuration
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import urllib.error
+          import urllib.request
+
+          url = f"{os.environ['WORKER_URL'].rstrip('/')}/api/relay/state"
+          payload = json.dumps({"relay_state": None}).encode("utf-8")
+          request = urllib.request.Request(
+              url,
+              data=payload,
+              headers={
+                  "Authorization": f"Bearer {os.environ['REPORT_API_SECRET'].strip()}",
+                  "Accept": "application/json",
+                  "Content-Type": "application/json",
+                  "User-Agent": "Awakening-Relay/1.0",
+              },
+              method="POST",
+          )
+          try:
+              with urllib.request.urlopen(request, timeout=10) as response:
+                  raise SystemExit(f"Worker reporter preflight got unexpected HTTP {response.status}.")
+          except urllib.error.HTTPError as error:
+              body = error.read().decode("utf-8", errors="replace")
+              if error.code == 400 and "relay_state is required" in body:
+                  print("Worker reporter endpoint and secret are verified.")
+              elif error.code == 401:
+                  raise SystemExit("Worker rejected REPORT_API_SECRET. Set the GitHub secret to match the Worker secret.")
+              elif error.code == 403:
+                  raise SystemExit("Worker reporter request was forbidden (HTTP 403). Check Cloudflare access rules.")
+              else:
+                  raise SystemExit(f"Worker reporter preflight failed with HTTP {error.code}.")
+          except urllib.error.URLError as error:
+              raise SystemExit(f"Worker reporter endpoint could not be reached ({type(error.reason).__name__}).")
+          PY
 
       - name: Install FFmpeg and ffprobe
         run: |

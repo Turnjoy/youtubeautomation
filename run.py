@@ -20,6 +20,13 @@ ORIGIN_TITLES = {"1a": "Humanity Once Lived Free", "1b": "Before Money, Debt, an
 BEATS = ["Religion", "Economics", "Politics", "Debt", "Awakening"]
 RESERVE = ["How Institutions Shape the Stories We Inherit", "The Price of Belonging: Community, Status, and Consumption", "When Money Becomes a Measure of Human Worth"]
 BANNED = re.compile(r"\b(delve|unleash|unlock|tapestry|landscape|testament|realm|beacon|pivotal|crucial)\b", re.I)
+PRIMARY_GEMINI_MODEL = "gemini-4-hydrogen"
+GEMINI_FALLBACK_MODELS = (
+    "gemini-3.8-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-2.5-flash-lite",
+)
 _last_gemini_call = 0.0
 
 
@@ -43,7 +50,7 @@ def slugify(text):
     return re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")
 
 
-def gemini(prompt, model="gemini-3.8-flash", max_tokens=4096, json_mode=True):
+def gemini(prompt, model=PRIMARY_GEMINI_MODEL, max_tokens=4096, json_mode=True):
     global _last_gemini_call
     # Re-read both canon and state immediately before every API call.
     bible, history = read_state()
@@ -55,30 +62,48 @@ def gemini(prompt, model="gemini-3.8-flash", max_tokens=4096, json_mode=True):
             "generationConfig": {"temperature": 0.72, "maxOutputTokens": max_tokens}}
     if json_mode:
         body["generationConfig"]["responseMimeType"] = "application/json"
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={urllib.parse.quote(key)}"
-    gap = 15 - (time.monotonic() - _last_gemini_call)
-    if _last_gemini_call and gap > 0:
-        time.sleep(gap)
-    last_error = None
-    for attempt in range(6):
-        if attempt:
-            time.sleep(min(15 * (2 ** (attempt - 1)), 120))
-        try:
-            req = urllib.request.Request(url, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"}, method="POST")
-            with urllib.request.urlopen(req, timeout=180) as response:
-                data = json.loads(response.read())
-            _last_gemini_call = time.monotonic()
-            return data["candidates"][0]["content"]["parts"][0]["text"]
-        except urllib.error.HTTPError as exc:
-            _last_gemini_call = time.monotonic()
-            details = exc.read().decode(errors="replace")
-            last_error = RuntimeError(f"Gemini HTTP {exc.code}: {details[:500]}")
-            if exc.code not in (429, 500, 502, 503, 504):
-                raise last_error from exc
-        except (urllib.error.URLError, TimeoutError, KeyError, json.JSONDecodeError) as exc:
-            _last_gemini_call = time.monotonic()
-            last_error = exc
-    raise RuntimeError(f"Gemini retries exhausted: {last_error}")
+    models = (model, *(candidate for candidate in GEMINI_FALLBACK_MODELS if candidate != model))
+    failures = []
+    for candidate in models:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{candidate}:generateContent?key={urllib.parse.quote(key)}"
+        for attempt in range(3):
+            gap = 15 - (time.monotonic() - _last_gemini_call)
+            if _last_gemini_call and gap > 0:
+                time.sleep(gap)
+            if attempt:
+                time.sleep(15 * (2 ** (attempt - 1)))
+            try:
+                req = urllib.request.Request(url, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"}, method="POST")
+                with urllib.request.urlopen(req, timeout=180) as response:
+                    data = json.loads(response.read())
+                _last_gemini_call = time.monotonic()
+                return data["candidates"][0]["content"]["parts"][0]["text"]
+            except urllib.error.HTTPError as exc:
+                _last_gemini_call = time.monotonic()
+                try:
+                    details = exc.read().decode(errors="replace")
+                finally:
+                    exc.close()
+                failure = f"{candidate} HTTP {exc.code}: {details[:300]}"
+                if exc.code in (403, 404, 429):
+                    failures.append(failure)
+                    print(f"Gemini model {candidate} unavailable (HTTP {exc.code}); trying the next free-tier model.")
+                    break
+                if exc.code in (500, 502, 503, 504):
+                    if attempt < 2:
+                        continue
+                    failures.append(failure)
+                    print(f"Gemini model {candidate} failed after retries; trying the next free-tier model.")
+                    break
+                raise RuntimeError(f"Gemini request failed: {failure}") from exc
+            except (urllib.error.URLError, TimeoutError, KeyError, json.JSONDecodeError) as exc:
+                _last_gemini_call = time.monotonic()
+                if attempt < 2:
+                    continue
+                failures.append(f"{candidate}: {exc}")
+                print(f"Gemini model {candidate} failed after retries; trying the next free-tier model.")
+                break
+    raise RuntimeError("Gemini free-tier fallback chain exhausted: " + " | ".join(failures))
 
 
 def parse_json(text):
@@ -129,21 +154,21 @@ def build_script(episode, topic, title, next_title):
                  "Use the five beats in this exact order: Religion, Economics, Politics, Debt, Awakening. 1100-1500 words total, 12-18 scenes.")
     opening = "The first spoken words must calmly state belief in God, distinguish living faith/conscience from man-made institutional control, and say ‘we are here to free the mind.’"
     prompt = f"Create a complete documentary package as JSON with keys title, description, tags (array), acts (array of {{title, beat, narration}}), scenes (array of {{narration, image_prompt}}), book_chapter_md. Episode {episode}; topic {topic}; title {title}. {structure} {opening} For 1A explore life before borders and rulers. For 1B continue directly into life before money, debt and coerced work, then close with a concise spoken teaser/CTA for {next_title!r}. Only 1B gets that teaser. Image prompts: symbolic dark/amber scenes, no text. book_chapter_md is clean prose, no CTA, no stage cues, no Awakening in origin chapter. For standard episodes make book_chapter_md contain five H2 sections exactly named ‘## {topic}: Religion’ through Awakening, with expanded prose."
-    return parse_json(gemini(prompt, model="gemini-3.8-flash", max_tokens=10000))
+    return parse_json(gemini(prompt, max_tokens=10000))
 
 
 def critique(draft):
-    return gemini("Return only concise critique notes: weak hooks, clichés, shallow institutional analysis, preachy tone, and vague Awakening exit. Do not rewrite.\n" + json.dumps(draft, ensure_ascii=False), model="gemini-3.8-flash", max_tokens=1600, json_mode=False)
+    return gemini("Return only concise critique notes: weak hooks, clichés, shallow institutional analysis, preachy tone, and vague Awakening exit. Do not rewrite.\n" + json.dumps(draft, ensure_ascii=False), max_tokens=1600, json_mode=False)
 
 
 def edit_script(draft, notes, episode):
-    out = parse_json(gemini("Rewrite the package JSON using these critique notes. Preserve schema and factual care. Remove banned words wherever natural. For origin episodes do not add Awakening.\nNOTES:\n" + notes + "\nDRAFT:\n" + json.dumps(draft, ensure_ascii=False), model="gemini-3.8-flash", max_tokens=10000))
+    out = parse_json(gemini("Rewrite the package JSON using these critique notes. Preserve schema and factual care. Remove banned words wherever natural. For origin episodes do not add Awakening.\nNOTES:\n" + notes + "\nDRAFT:\n" + json.dumps(draft, ensure_ascii=False), max_tokens=10000))
     out["acts"] = [{**a, "narration": BANNED.sub("", a.get("narration", ""))} for a in out.get("acts", [])]
     return out
 
 
 def final_edit(package, episode):
-    result = parse_json(gemini("Perform final verification and light corrections. Return locked JSON only with same schema. Ensure exact required God-first opening, natural spoken rhythm, all five ordered beats for standard episodes, no Awakening for 1a/1b, and no banned AI words. For 1B retain a teaser/CTA for next_chapter_title.\n" + json.dumps(package, ensure_ascii=False), model="gemini-3.8-flash", max_tokens=10000))
+    result = parse_json(gemini("Perform final verification and light corrections. Return locked JSON only with same schema. Ensure exact required God-first opening, natural spoken rhythm, all five ordered beats for standard episodes, no Awakening for 1a/1b, and no banned AI words. For 1B retain a teaser/CTA for next_chapter_title.\n" + json.dumps(package, ensure_ascii=False), max_tokens=10000))
     narration = " ".join(a.get("narration", "") for a in result.get("acts", []))
     if not all(x in narration[:900].casefold() for x in ("god", "conscience", "free the mind")):
         raise RuntimeError("Final verification failed: required opening phrases missing")
