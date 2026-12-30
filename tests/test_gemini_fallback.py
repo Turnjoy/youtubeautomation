@@ -60,5 +60,22 @@ class GeminiFallbackTest(unittest.TestCase):
         self.assertEqual(urlopen.call_count, len(errors))
 
 
+class GeminiJSONTest(unittest.TestCase):
+    def test_invalid_json_gets_one_corrected_retry(self):
+        with patch.object(run, "gemini", side_effect=["", '{"topics": ["A topic"]}']) as gemini:
+            result = run.gemini_json("Suggest a topic", max_tokens=1200)
+
+        self.assertEqual(result, {"topics": ["A topic"]})
+        self.assertEqual(gemini.call_count, 2)
+        self.assertIn("previous response was not valid JSON", gemini.call_args.args[0])
+
+    def test_invalid_json_after_retry_fails_clearly(self):
+        with patch.object(run, "gemini", return_value="{") as gemini:
+            with self.assertRaisesRegex(RuntimeError, "invalid JSON after one retry"):
+                run.gemini_json("Suggest a topic")
+
+        self.assertEqual(gemini.call_count, 2)
+
+
 if __name__ == "__main__":
     unittest.main()

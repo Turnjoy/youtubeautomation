@@ -111,6 +111,22 @@ def parse_json(text):
     return json.loads(text)
 
 
+def gemini_json(prompt, model=PRIMARY_GEMINI_MODEL, max_tokens=4096):
+    retry_prompt = prompt
+    for attempt in range(2):
+        response = gemini(retry_prompt, model=model, max_tokens=max_tokens, json_mode=True)
+        try:
+            return parse_json(response)
+        except json.JSONDecodeError as exc:
+            if attempt:
+                raise RuntimeError(f"Gemini returned invalid JSON after one retry: {exc}") from exc
+            retry_prompt = (
+                f"{prompt}\n\nYour previous response was not valid JSON ({exc.msg}). "
+                "Return one complete JSON value only, with properly escaped strings and no Markdown fences."
+            )
+    raise AssertionError("Gemini JSON retry loop exited unexpectedly")
+
+
 def topic_queue():
     lines = [x.strip() for x in (ROOT / "topics.txt").read_text(encoding="utf-8").splitlines() if x.strip() and not x.lstrip().startswith("#")]
     return lines
@@ -126,7 +142,7 @@ def _propose(history):
     fresh = []
     for attempt in range(2):
         prompt = "Suggest exactly 5 distinct evergreen documentary topics for Awakening. Avoid every covered topic. Return JSON object {\"topics\":[string,...]}. Covered: " + json.dumps(covered + fresh, ensure_ascii=False)
-        result = parse_json(gemini(prompt, max_tokens=1200))
+        result = gemini_json(prompt, max_tokens=1200)
         candidates = [x.strip() for x in result.get("topics", []) if isinstance(x, str) and x.strip()]
         fresh = [x for x in candidates if x.casefold() not in seen]
         if fresh:
@@ -154,7 +170,7 @@ def build_script(episode, topic, title, next_title):
                  "Use the five beats in this exact order: Religion, Economics, Politics, Debt, Awakening. 1100-1500 words total, 12-18 scenes.")
     opening = "The first spoken words must calmly state belief in God, distinguish living faith/conscience from man-made institutional control, and say ‘we are here to free the mind.’"
     prompt = f"Create a complete documentary package as JSON with keys title, description, tags (array), acts (array of {{title, beat, narration}}), scenes (array of {{narration, image_prompt}}), book_chapter_md. Episode {episode}; topic {topic}; title {title}. {structure} {opening} For 1A explore life before borders and rulers. For 1B continue directly into life before money, debt and coerced work, then close with a concise spoken teaser/CTA for {next_title!r}. Only 1B gets that teaser. Image prompts: symbolic dark/amber scenes, no text. book_chapter_md is clean prose, no CTA, no stage cues, no Awakening in origin chapter. For standard episodes make book_chapter_md contain five H2 sections exactly named ‘## {topic}: Religion’ through Awakening, with expanded prose."
-    return parse_json(gemini(prompt, max_tokens=10000))
+    return gemini_json(prompt, max_tokens=10000)
 
 
 def critique(draft):
@@ -162,13 +178,13 @@ def critique(draft):
 
 
 def edit_script(draft, notes, episode):
-    out = parse_json(gemini("Rewrite the package JSON using these critique notes. Preserve schema and factual care. Remove banned words wherever natural. For origin episodes do not add Awakening.\nNOTES:\n" + notes + "\nDRAFT:\n" + json.dumps(draft, ensure_ascii=False), max_tokens=10000))
+    out = gemini_json("Rewrite the package JSON using these critique notes. Preserve schema and factual care. Remove banned words wherever natural. For origin episodes do not add Awakening.\nNOTES:\n" + notes + "\nDRAFT:\n" + json.dumps(draft, ensure_ascii=False), max_tokens=10000)
     out["acts"] = [{**a, "narration": BANNED.sub("", a.get("narration", ""))} for a in out.get("acts", [])]
     return out
 
 
 def final_edit(package, episode):
-    result = parse_json(gemini("Perform final verification and light corrections. Return locked JSON only with same schema. Ensure exact required God-first opening, natural spoken rhythm, all five ordered beats for standard episodes, no Awakening for 1a/1b, and no banned AI words. For 1B retain a teaser/CTA for next_chapter_title.\n" + json.dumps(package, ensure_ascii=False), max_tokens=10000))
+    result = gemini_json("Perform final verification and light corrections. Return locked JSON only with same schema. Ensure exact required God-first opening, natural spoken rhythm, all five ordered beats for standard episodes, no Awakening for 1a/1b, and no banned AI words. For 1B retain a teaser/CTA for next_chapter_title.\n" + json.dumps(package, ensure_ascii=False), max_tokens=10000)
     narration = " ".join(a.get("narration", "") for a in result.get("acts", []))
     if not all(x in narration[:900].casefold() for x in ("god", "conscience", "free the mind")):
         raise RuntimeError("Final verification failed: required opening phrases missing")
