@@ -238,9 +238,7 @@ def _artifact_role(state, role, stage, topic, path, operation, decode, *args, **
     from pipeline.relay_state import run_role
     path = Path(path)
     if role in state["completed_roles"] and path.is_file():
-        if decode is json.loads:
-            return decode(path.read_text(encoding="utf-8"))
-        return decode(path)
+        return _decode_artifact(path, decode)
     if role in state["completed_roles"]:
         state["completed_roles"].remove(role)
     def build_and_save():
@@ -256,6 +254,13 @@ def _artifact_role(state, role, stage, topic, path, operation, decode, *args, **
 
 def _read_text(path):
     return Path(path).read_text(encoding="utf-8")
+
+
+def _decode_artifact(path, decode):
+    path = Path(path)
+    if decode is json.loads:
+        return decode(path.read_text(encoding="utf-8"))
+    return decode(path)
 
 
 def _consume_topic(topic):
