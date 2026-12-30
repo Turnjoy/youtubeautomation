@@ -206,6 +206,7 @@ async function dashboardAgentStatus(): Promise<Response> {
     run_history: logs.slice(0, 50),
     relay_state: relayState,
     relay_control: relayControl,
+    start_now_configured: Boolean(env.GITHUB_ACTIONS_TOKEN),
   }, { headers: { "Cache-Control": "private, max-age=20" } });
 }
 
@@ -216,7 +217,48 @@ async function relayEndpoint(request: Request, url: URL): Promise<Response> {
       env.STATE.get<Record<string, unknown>>("relay-state", "json"),
       env.STATE.get<Record<string, unknown>>("relay-control", "json"),
     ]);
-    return Response.json({ relay_state: relayState, control }, { headers: { "Cache-Control": "no-store" } });
+    const lastDispatch = await env.STATE.get<Record<string, unknown>>("boss-last-dispatch", "json");
+    return Response.json({ relay_state: relayState, control, start_now_configured: Boolean(env.GITHUB_ACTIONS_TOKEN), last_dispatch: lastDispatch }, { headers: { "Cache-Control": "no-store" } });
+  }
+  if (url.pathname === "/api/relay/start" && request.method === "POST") {
+    if (!(await authorized(request))) return Response.json({ error: "Unauthorized" }, { status: 401 });
+    if (!env.GITHUB_ACTIONS_TOKEN) {
+      return Response.json({ error: "Start now needs the GITHUB_ACTIONS_TOKEN Worker secret. See the Boss Office setup instructions." }, { status: 503 });
+    }
+    let data: Record<string, unknown>;
+    try { data = (await request.json()) as Record<string, unknown>; }
+    catch { return Response.json({ error: "Expected a JSON start request" }, { status: 400 }); }
+    const agent = typeof data.agent === "string" ? data.agent : "";
+    const rosterEntry = AGENT_ROSTER.find((entry) => entry.agent_name === agent);
+    if (agent !== "all" && !rosterEntry) return Response.json({ error: "Choose one of the listed agents, or all agents." }, { status: 400 });
+    const stage = agent === "all" ? "all" : agent === "Book Chapter Writer" ? "youtube" : rosterEntry!.stage;
+    const topic = typeof data.topic === "string" ? data.topic.trim().slice(0, 300) : "";
+    const response = await fetch("https://api.github.com/repos/Turnjoy/youtubeautomation/actions/workflows/daily-relay.yml/dispatches", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${env.GITHUB_ACTIONS_TOKEN}`,
+        Accept: "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "Content-Type": "application/json",
+        "User-Agent": "Awakening-Boss-Office",
+      },
+      body: JSON.stringify({ ref: "main", inputs: { agent, stage, topic } }),
+    });
+    if (!response.ok) {
+      console.error(JSON.stringify({ event: "boss_dispatch_failed", status: response.status }));
+      return Response.json({ error: `GitHub did not accept the start request (HTTP ${response.status}). Check the token's Actions write permission and the workflow file.` }, { status: 502 });
+    }
+    const prior = await env.STATE.get<Record<string, unknown>>("relay-control", "json");
+    const control: Record<string, unknown> = {
+      action: agent === "all" ? "resume" : "retry_role",
+      revision: Number(prior?.revision ?? 0) + 1,
+      updated_at: new Date().toISOString(),
+    };
+    if (agent !== "all") control.role = agent;
+    await env.STATE.put("relay-control", JSON.stringify(control));
+    const dispatch = { agent, stage, topic, dispatched_at: new Date().toISOString() };
+    await env.STATE.put("boss-last-dispatch", JSON.stringify(dispatch));
+    return Response.json({ accepted: true, dispatch }, { status: 202, headers: { "Cache-Control": "no-store" } });
   }
   if (url.pathname === "/api/relay/state" && request.method === "POST") {
     if (!env.REPORT_API_SECRET) return Response.json({ error: "Report endpoint is not configured" }, { status: 503 });

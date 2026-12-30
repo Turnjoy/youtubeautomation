@@ -18,9 +18,11 @@ T = TypeVar("T")
 _reports: queue.Queue[tuple[str, dict[str, object]]] = queue.Queue(maxsize=256)
 _start_lock = threading.Lock()
 _started = False
+_report_problem_logged = False
 
 
 def _send_reports() -> None:
+    global _report_problem_logged
     while True:
         path, payload = _reports.get()
         try:
@@ -36,8 +38,14 @@ def _send_reports() -> None:
             )
             with urllib.request.urlopen(request, timeout=1.5):
                 pass
-        except (urllib.error.URLError, TimeoutError, OSError, ValueError):
-            pass
+        except urllib.error.HTTPError as error:
+            if not _report_problem_logged:
+                print(f"Worker status reporting received HTTP {error.code}; verify WORKER_URL and REPORT_API_SECRET.")
+                _report_problem_logged = True
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as error:
+            if not _report_problem_logged:
+                print(f"Worker status reporting is unavailable ({type(error).__name__}); local relay continues.")
+                _report_problem_logged = True
         finally:
             _reports.task_done()
 

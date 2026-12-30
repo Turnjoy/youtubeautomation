@@ -280,6 +280,16 @@ def _process_episode(args, state, topic):
         save_state(state)
     title = ORIGIN_TITLES.get(episode, topic)
     slug = f"episode_{episode}_{slugify(title)}"
+    requested_role = state.pop("requested_role", "")
+    if requested_role in {"Voice Producer", "Visual Producer"}:
+        media_dir = ROOT / "output" / slug
+        patterns = ("scene_*.mp3", "scene_*.wav", "scene_*.jpg", "clip_*.mp4")
+        selected_patterns = ("scene_*.mp3", "scene_*.wav") if requested_role == "Voice Producer" else ("scene_*.jpg",)
+        for pattern in selected_patterns + ("clip_*.mp4",):
+            for artifact in media_dir.glob(pattern):
+                artifact.unlink(missing_ok=True)
+        (ROOT / "output" / f"{slug}.mp4").unlink(missing_ok=True)
+        save_state(state)
     logdir = ROOT / "logs" / slug
     logdir.mkdir(parents=True, exist_ok=True)
     _, history = read_state()

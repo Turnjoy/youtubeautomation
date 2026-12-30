@@ -61,6 +61,12 @@
     .relay-controls input,.relay-controls select { min-width:180px; max-width:100%; padding:9px 10px; border:1px solid var(--line); border-radius:5px; background:#17130f; color:var(--ink); }
     .relay-controls button.secondary { background:transparent; border:1px solid var(--line); color:var(--ink); }
     .relay-info { color:var(--muted); font-size:.85rem; margin:8px 0 0; }
+    .boss-head { display:flex; justify-content:space-between; align-items:flex-start; gap:16px; flex-wrap:wrap; }
+    .boss-actions { display:flex; gap:8px; flex-wrap:wrap; margin-top:14px; }
+    .boss-actions button.secondary,.agent-start { background:transparent; border:1px solid var(--line); color:var(--ink); }
+    .boss-setup { margin-top:10px; padding:12px 14px; border:1px solid #88632e; border-radius:5px; color:#f4d39e; background:#211b15; }
+    .agent-start { margin-top:10px; padding:7px 10px; font-size:.82rem; }
+    button:disabled { opacity:.5; cursor:not-allowed; }
     footer { border-top:1px solid var(--line); margin-top:38px; padding-top:18px; color:var(--muted); font-size:.9rem; }
     footer a { color:var(--amber); }
     @media (max-width:650px) { main { padding-top:42px; } .grid { grid-template-columns:1fr; } .agent-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
@@ -91,29 +97,32 @@
         <p>Video uploads are optional. YouTube OAuth credentials stay on your computer, and uploads default to unlisted.</p>
       </article>
     </section>
-    <article class="agent-office" aria-label="Local agent office">
-      <div class="dashboard-head">
-        <div><h2>Local agent office</h2><p>Live pipeline activity, refreshed every 30 seconds.</p></div>
+    <article class="agent-office" aria-label="Boss Office agent controls">
+      <div class="boss-head">
+        <div><div class="eyebrow">Owner controls</div><h2>Boss Office</h2><p>Manage the team, start a run, and review each role. Status refreshes every 30 seconds.</p></div>
+        <div class="token-row"><input id="token" type="password" autocomplete="current-password" placeholder="Dashboard token" aria-label="Dashboard token"><button id="load">Connect</button></div>
       </div>
       <div class="active-topic" aria-live="polite"><strong>Current Active Topic</strong><span id="active-topic">Waiting for a local run</span></div>
       <p class="office-status" id="office-status" role="status">Enter the dashboard token below to load local agent reports.</p>
+      <div class="boss-setup" id="boss-setup" hidden></div>
       <p class="relay-info" id="relay-info">Relay checkpoint has not reported yet.</p>
-      <div class="relay-controls" aria-label="Daily relay controls">
-        <button class="secondary" id="relay-pause" type="button">Pause</button>
-        <button class="secondary" id="relay-resume" type="button">Resume</button>
-        <select id="retry-role" aria-label="Role to retry"><option value="">Choose failed role</option></select>
+      <div class="boss-actions" aria-label="Team controls">
+        <button id="start-all" type="button">Start full team now</button>
+        <button class="secondary" id="relay-pause" type="button">Pause relay</button>
+        <button class="secondary" id="relay-resume" type="button">Resume relay</button>
+        <select id="retry-role" aria-label="Role to retry"><option value="">Choose a role to retry</option></select>
         <button class="secondary" id="relay-retry" type="button">Retry role</button>
         <button class="secondary" id="relay-clear" type="button">Clear failure</button>
         <input id="next-topic" type="text" maxlength="300" placeholder="Next topic override" aria-label="Next topic override">
         <button id="relay-topic" type="button">Set next topic</button>
       </div>
+      <p class="relay-info">Starting a role launches its workflow group immediately on GitHub Actions. The relay resumes completed checkpoints and runs that role with any required earlier steps.</p>
       <div class="agent-grid" id="agent-grid" aria-live="polite"></div>
       <section class="failures" aria-label="Failed jobs and recovery"><h2>Failed Jobs &amp; Recovery</h2><div id="failure-list"><p>No recent failures reported.</p></div></section>
     </article>
     <article class="dashboard">
       <div class="dashboard-head">
-        <div><h2>Channel progress</h2><p>Private dashboard. Enter the Worker dashboard token to load channel metrics.</p></div>
-        <div class="token-row"><input id="token" type="password" autocomplete="current-password" placeholder="Dashboard token" aria-label="Dashboard token"><button id="load">Load metrics</button></div>
+        <div><h2>Channel progress</h2><p>Private YouTube metrics and monetization progress.</p></div>
       </div>
       <p id="status" role="status">Metrics are private and load only after the Worker is connected to YouTube.</p>
       <div id="metrics" hidden>
@@ -160,6 +169,9 @@
         if (!response.ok) throw new Error(response.status === 401 ? "Dashboard token was not accepted." : "Agent reports could not be loaded.");
         const data = await response.json();
         const relay = data.relay_state || null;
+        const setupBanner = document.querySelector("#boss-setup");
+        setupBanner.hidden = Boolean(data.start_now_configured);
+        if (!data.start_now_configured) setupBanner.textContent = "Start now needs one setup step: add the GITHUB_ACTIONS_TOKEN Worker secret. Manual status, topic, pause, and retry controls remain available.";
         const relayInProgress = relay && (relay.current_role || relay.failed_role || relay.paused);
         document.querySelector("#active-topic").textContent = data.current_active_topic || (relayInProgress ? relay.active_topic : "No active topic right now");
         if (relay) {
@@ -173,6 +185,11 @@
           card.append(node("span", "agent-name", agent.agent_name));
           card.append(node("span", "agent-meta", `${agent.stage} · ${agent.current_topic || "No current topic"}`));
           card.append(node("span", "agent-status", agent.status));
+          const start = node("button", "agent-start", "Start this role now");
+          start.type = "button";
+          start.disabled = !data.start_now_configured;
+          start.addEventListener("click", () => startAgent(agent.agent_name));
+          card.append(start);
           agentGrid.append(card);
         }
         failureList.replaceChildren();
@@ -238,6 +255,24 @@
         loadAgentStatus();
       } catch (error) { officeStatus.textContent = error.message; }
     }
+    async function startAgent(agent) {
+      const token = tokenInput.value.trim();
+      if (!token) { officeStatus.textContent = "Enter the dashboard token first."; return; }
+      const topic = document.querySelector("#next-topic").value.trim();
+      officeStatus.textContent = `Sending ${agent} to the hosted runner…`;
+      try {
+        const response = await fetch("/api/relay/start", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ agent, topic }),
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || "The start request was not accepted.");
+        officeStatus.textContent = `${agent} workflow started on GitHub Actions. Check the agent grid and run history for progress.`;
+        loadAgentStatus();
+      } catch (error) { officeStatus.textContent = error.message; }
+    }
+    document.querySelector("#start-all").addEventListener("click", () => startAgent("all"));
     document.querySelector("#load").addEventListener("click", loadMetrics);
     document.querySelector("#relay-pause").addEventListener("click", () => sendRelayControl("pause"));
     document.querySelector("#relay-resume").addEventListener("click", () => sendRelayControl("resume"));

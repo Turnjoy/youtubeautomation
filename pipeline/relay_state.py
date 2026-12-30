@@ -78,6 +78,9 @@ def _apply_remote(state: dict[str, Any], remote: dict[str, Any] | None) -> None:
         role = str(remote.get("role", ""))
         if role:
             state["completed_roles"] = [item for item in state["completed_roles"] if item != role]
+            if role in {"Voice Producer", "Visual Producer"}:
+                state["completed_roles"] = [item for item in state["completed_roles"] if item != "Video Assembler"]
+                state["requested_role"] = role
             state["current_role"] = role
             state["failed_role"] = ""
             state["last_error"] = ""

@@ -34,7 +34,9 @@ The Worker deploys to a `workers.dev` URL. The original Pages hostname cannot be
 
 ## Local agent status office
 
-The dashboard includes a live office for fifteen named pipeline roles covering topic proposals, video production, YouTube uploads, and book compilation. Roles report `running`, `passed`, or `failed` to the existing Worker KV namespace. The dashboard refreshes every 30 seconds and uses the same private `DASHBOARD_TOKEN` as the channel metrics panel. Recent failures show whether a later run by the same role on the same topic passed.
+The dashboard includes the **Boss Office**, a live control room for fifteen named pipeline roles covering topic proposals, video production, YouTube uploads, and book compilation. Roles report `running`, `passed`, or `failed` to the existing Worker KV namespace. The dashboard refreshes every 30 seconds and uses the same private `DASHBOARD_TOKEN` as the channel metrics panel. Recent failures show whether a later run by the same role on the same topic passed. Each role card has a start button; the full-team button runs video production and then the book compiler. A role start launches its pipeline group immediately on GitHub Actions and resumes from saved checkpoints. Earlier dependent roles may run first when their artifacts are missing.
+
+To enable hosted **Start now** buttons, create a GitHub fine-grained personal access token restricted to `Turnjoy/youtubeautomation`, with **Actions: Read and write** permission. Add it to the Cloudflare Worker as the secret `GITHUB_ACTIONS_TOKEN`; never paste it into chat or commit it. In a regular terminal signed in to the project's Cloudflare account, run `cf workers secrets update GITHUB_ACTIONS_TOKEN --worker awakening-youtube-monitor` and enter the token when prompted. Then deploy the Worker with `npm run deploy`. Without this secret the dashboard disables hosted start buttons; status, topic, pause, resume, retry, and failure controls remain available.
 
 Set these values in `.env` for local reporting:
 

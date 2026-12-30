@@ -4,6 +4,27 @@ on:
   schedule:
     - cron: "0 5 * * *"
   workflow_dispatch:
+    inputs:
+      agent:
+        description: "Selected role or all roles"
+        required: false
+        default: "all"
+        type: string
+      stage:
+        description: "Pipeline group to run"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - youtube
+          - book
+          - utility
+      topic:
+        description: "Optional topic override"
+        required: false
+        default: ""
+        type: string
   push:
     branches:
       - main
@@ -27,6 +48,9 @@ jobs:
       YOUTUBE_CLIENT_SECRET_JSON: ${{ secrets.YOUTUBE_CLIENT_SECRET_JSON }}
       YOUTUBE_TOKEN_JSON: ${{ secrets.YOUTUBE_TOKEN_JSON }}
       UPLOAD_TO_YOUTUBE: ${{ vars.UPLOAD_TO_YOUTUBE }}
+      START_AGENT: ${{ inputs.agent || 'all' }}
+      START_STAGE: ${{ inputs.stage || 'all' }}
+      START_TOPIC: ${{ inputs.topic || '' }}
 
     steps:
       - name: Check out repository
@@ -79,7 +103,7 @@ jobs:
         run: python -m pip install --upgrade pip && python -m pip install -r requirements.txt
 
       - name: Materialize optional YouTube OAuth files
-        if: vars.UPLOAD_TO_YOUTUBE == 'true'
+        if: vars.UPLOAD_TO_YOUTUBE == 'true' || inputs.agent == 'YouTube Uploader'
         run: |
           python - <<'PY'
           import json
@@ -100,11 +124,29 @@ jobs:
 
       - name: Run resumable daily relay
         run: |
+          echo "Requested role: $START_AGENT · workflow group: $START_STAGE" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$START_STAGE" == "utility" ]]; then
+            python -u run.py --propose-topics
+            exit 0
+          fi
+          if [[ "$START_STAGE" == "book" ]]; then
+            python -u compile_book.py
+            exit 0
+          fi
+          if [[ "$START_STAGE" == "all" ]]; then
+            python -u run.py --propose-topics
+          fi
           args=(--episode 2)
-          if [[ "$UPLOAD_TO_YOUTUBE" == "true" ]]; then
+          if [[ -n "$START_TOPIC" ]]; then
+            args+=(--topic "$START_TOPIC")
+          fi
+          if [[ "$UPLOAD_TO_YOUTUBE" == "true" || "$START_AGENT" == "YouTube Uploader" ]]; then
             args+=(--upload)
           fi
           python -u run.py "${args[@]}"
+          if [[ "$START_STAGE" == "all" ]]; then
+            python -u compile_book.py
+          fi
 
       - name: Save relay checkpoints
         if: always() && steps.relay-cache.outputs.cache-hit != 'true'
