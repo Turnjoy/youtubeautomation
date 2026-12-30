@@ -62,7 +62,7 @@ const AGENT_LOG_LIMIT = 500;
 const MAX_REPORT_MESSAGE = 2000;
 
 function githubActionsToken(): string {
-  return (env as unknown as { GITHUB_ACTIONS_TOKEN?: string }).GITHUB_ACTIONS_TOKEN ?? "";
+  return env.GITHUB_ACTIONS_TOKEN ?? "";
 }
 
 function dateOnly(date: Date): string {
@@ -238,20 +238,32 @@ async function relayEndpoint(request: Request, url: URL): Promise<Response> {
     if (agent !== "all" && !rosterEntry) return Response.json({ error: "Choose one of the listed agents, or all agents." }, { status: 400 });
     const stage = agent === "all" ? "all" : agent === "Book Chapter Writer" ? "youtube" : rosterEntry!.stage;
     const topic = typeof data.topic === "string" ? data.topic.trim().slice(0, 300) : "";
-    const response = await fetch("https://api.github.com/repos/Turnjoy/youtubeautomation/actions/workflows/daily-relay.yml/dispatches", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${actionsToken}`,
-        Accept: "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-        "Content-Type": "application/json",
-        "User-Agent": "Awakening-Boss-Office",
-      },
-      body: JSON.stringify({ ref: "main", inputs: { agent, stage, topic } }),
-    });
+    let response: Response;
+    try {
+      response = await fetch("https://api.github.com/repos/Turnjoy/youtubeautomation/actions/workflows/daily-relay.yml/dispatches", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${actionsToken}`,
+          Accept: "application/vnd.github+json",
+          "X-GitHub-Api-Version": "2022-11-28",
+          "Content-Type": "application/json",
+          "User-Agent": "Awakening-Boss-Office",
+        },
+        body: JSON.stringify({ ref: "main", inputs: { agent, stage, topic } }),
+      });
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      console.error(JSON.stringify({ event: "boss_dispatch_network_failed", message: detail }));
+      return Response.json({ error: "Could not reach the GitHub Actions API.", github_error: detail }, { status: 502 });
+    }
     if (!response.ok) {
+      const githubError = await response.text();
       console.error(JSON.stringify({ event: "boss_dispatch_failed", status: response.status }));
-      return Response.json({ error: `GitHub did not accept the start request (HTTP ${response.status}). Check the token's Actions write permission and the workflow file.` }, { status: 502 });
+      return Response.json({
+        error: `GitHub rejected the workflow_dispatch request (HTTP ${response.status}).`,
+        github_status: response.status,
+        github_error: githubError || response.statusText,
+      }, { status: 502 });
     }
     const prior = await env.STATE.get<Record<string, unknown>>("relay-control", "json");
     const control: Record<string, unknown> = {

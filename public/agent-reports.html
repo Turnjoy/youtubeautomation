@@ -83,6 +83,26 @@
       return Number.isNaN(date.getTime()) ? "Unknown time" : date.toLocaleString();
     }
 
+    async function fetchDashboardStatus() {
+      const maxAttempts = 3;
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        let response;
+        try {
+          response = await fetch("/api/dashboard-status", { headers: { Authorization: `Bearer ${token}` } });
+        } catch (error) {
+          if (attempt === maxAttempts) throw error;
+          statusLine.textContent = `Agent reports temporarily unavailable (network/CORS error); retrying (${attempt}/${maxAttempts - 1})…`;
+          await new Promise((resolve) => setTimeout(resolve, 250 * (2 ** (attempt - 1))));
+          continue;
+        }
+        const retryableStatus = response.status === 408 || response.status === 429 || response.status >= 500;
+        if (!retryableStatus || attempt === maxAttempts) return response;
+        statusLine.textContent = `Agent reports temporarily unavailable (HTTP ${response.status}); retrying (${attempt}/${maxAttempts - 1})…`;
+        await new Promise((resolve) => setTimeout(resolve, 250 * (2 ** (attempt - 1))));
+      }
+      throw new Error("Agent report request failed after retries.");
+    }
+
     function renderAgent(agent, history) {
       const reports = history.filter((entry) => entry.agent_name === agent.agent_name);
       const latest = reports[0];
@@ -129,17 +149,24 @@
       }
       refreshButton.disabled = true;
       try {
-        const response = await fetch("/api/dashboard-status", { headers: { Authorization: `Bearer ${token}` } });
+        const response = await fetchDashboardStatus();
         if (!response.ok) {
           if (response.status === 401) sessionStorage.removeItem("awakening-dashboard-token");
-          throw new Error(response.status === 401 ? "Dashboard token was not accepted. Return to Boss Office and reconnect." : "Agent reports could not be loaded.");
+          const body = await response.text();
+          let payload = null;
+          try { payload = body ? JSON.parse(body) : null; } catch {}
+          const detail = payload?.error || payload?.message || body || response.statusText || "No error details returned.";
+          throw new Error(`Agent reports failed (HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ""}): ${detail}`);
         }
         const data = await response.json();
         const history = data.run_history || [];
         agentList.replaceChildren(...(data.agent_roster || []).map((agent) => renderAgent(agent, history)));
         statusLine.textContent = `Updated ${new Date().toLocaleTimeString()}. Reports refresh automatically every 30 seconds.`;
       } catch (error) {
-        statusLine.textContent = error.message;
+        const detail = error instanceof Error ? error.message : String(error);
+        statusLine.textContent = error instanceof TypeError
+          ? `Agent reports could not reach the Worker (network/CORS error): ${detail}`
+          : detail;
       } finally {
         refreshButton.disabled = false;
       }

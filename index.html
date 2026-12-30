@@ -156,6 +156,43 @@
     const retryRole = document.querySelector("#retry-role");
     tokenInput.value = sessionStorage.getItem("awakening-dashboard-token") || "";
     const number = (value) => Number(value || 0).toLocaleString(undefined, { maximumFractionDigits: 1 });
+    function dashboardToken() {
+      const token = tokenInput.value.trim();
+      tokenInput.value = token;
+      return token;
+    }
+    async function httpErrorMessage(response, action) {
+      const body = await response.text();
+      let payload = null;
+      try { payload = body ? JSON.parse(body) : null; } catch {}
+      const status = `HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ""}`;
+      const detail = payload?.error || payload?.message || body || response.statusText || "No error details returned.";
+      const githubDetail = payload?.github_error ? ` GitHub API response: ${payload.github_error}` : "";
+      return `${action} failed (${status}): ${detail}${githubDetail}`;
+    }
+    function networkErrorMessage(action, error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      return `${action} could not reach the Worker (network/CORS error): ${detail}`;
+    }
+    async function fetchDashboardStatus(token, onRetry = () => {}) {
+      const maxAttempts = 3;
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        let response;
+        try {
+          response = await fetch("/api/dashboard-status", { headers: { Authorization: `Bearer ${token}` } });
+        } catch (error) {
+          if (attempt === maxAttempts) throw error;
+          onRetry(`network/CORS error: ${error instanceof Error ? error.message : String(error)}`);
+          await new Promise((resolve) => setTimeout(resolve, 250 * (2 ** (attempt - 1))));
+          continue;
+        }
+        const retryableStatus = response.status === 408 || response.status === 429 || response.status >= 500;
+        if (!retryableStatus || attempt === maxAttempts) return response;
+        onRetry(`HTTP ${response.status}`);
+        await new Promise((resolve) => setTimeout(resolve, 250 * (2 ** (attempt - 1))));
+      }
+      throw new Error("Dashboard status request failed after retries.");
+    }
     function node(tag, className, text) {
       const item = document.createElement(tag);
       if (className) item.className = className;
@@ -163,11 +200,16 @@
       return item;
     }
     async function loadAgentStatus() {
-      const token = tokenInput.value.trim();
+      const token = dashboardToken();
       if (!token) return;
       try {
-        const response = await fetch("/api/dashboard-status", { headers: { Authorization: `Bearer ${token}` } });
-        if (!response.ok) throw new Error(response.status === 401 ? "Dashboard token was not accepted." : "Agent reports could not be loaded.");
+        const response = await fetchDashboardStatus(token, (reason) => {
+          officeStatus.textContent = `Agent status temporarily unavailable (${reason}); retrying…`;
+        });
+        if (!response.ok) {
+          officeStatus.textContent = await httpErrorMessage(response, "Agent status");
+          return;
+        }
         const data = await response.json();
         const relay = data.relay_state || null;
         const setupBanner = document.querySelector("#boss-setup");
@@ -207,10 +249,10 @@
           }
         }
         officeStatus.textContent = `Updated ${new Date().toLocaleTimeString()}.`;
-      } catch (error) { officeStatus.textContent = error.message; }
+      } catch (error) { officeStatus.textContent = networkErrorMessage("Agent status", error); }
     }
     async function loadMetrics() {
-      const token = tokenInput.value.trim();
+      const token = dashboardToken();
       if (!token) { statusLine.textContent = "Enter your dashboard token first."; return; }
       statusLine.textContent = "Loading channel metrics…";
       metrics.hidden = true;
@@ -243,18 +285,23 @@
       } catch (error) { statusLine.textContent = error.message; }
     }
     async function connectAgentReports() {
-      const token = tokenInput.value.trim();
+      const token = dashboardToken();
       if (!token) { officeStatus.textContent = "Enter the dashboard token first."; return; }
       officeStatus.textContent = "Checking dashboard token…";
       try {
-        const response = await fetch("/api/dashboard-status", { headers: { Authorization: `Bearer ${token}` } });
-        if (!response.ok) throw new Error(response.status === 401 ? "Dashboard token was not accepted." : "Agent reports could not be loaded.");
+        const response = await fetchDashboardStatus(token, (reason) => {
+          officeStatus.textContent = `Dashboard connection temporarily unavailable (${reason}); retrying…`;
+        });
+        if (!response.ok) {
+          officeStatus.textContent = await httpErrorMessage(response, "Dashboard Connect");
+          return;
+        }
         sessionStorage.setItem("awakening-dashboard-token", token);
         window.location.assign("/agent-reports.html");
-      } catch (error) { officeStatus.textContent = error.message; }
+      } catch (error) { officeStatus.textContent = networkErrorMessage("Dashboard Connect", error); }
     }
     async function sendRelayControl(action, extra = {}) {
-      const token = tokenInput.value.trim();
+      const token = dashboardToken();
       if (!token) { officeStatus.textContent = "Enter the dashboard token first."; return; }
       try {
         const response = await fetch("/api/relay/control", {
@@ -268,8 +315,14 @@
       } catch (error) { officeStatus.textContent = error.message; }
     }
     async function startAgent(agent) {
-      const token = tokenInput.value.trim();
+      const token = dashboardToken();
       if (!token) { officeStatus.textContent = "Enter the dashboard token first."; return; }
+      const startAll = agent === "all";
+      const startAllButton = document.querySelector("#start-all");
+      if (startAll) {
+        startAllButton.disabled = true;
+        startAllButton.textContent = "Starting full team…";
+      }
       const topic = document.querySelector("#next-topic").value.trim();
       officeStatus.textContent = `Sending ${agent} to the hosted runner…`;
       try {
@@ -278,11 +331,19 @@
           headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
           body: JSON.stringify({ agent, topic }),
         });
-        const result = await response.json();
-        if (!response.ok) throw new Error(result.error || "The start request was not accepted.");
+        if (!response.ok) {
+          officeStatus.textContent = await httpErrorMessage(response, "Workflow dispatch");
+          return;
+        }
         officeStatus.textContent = `${agent} workflow started on GitHub Actions. Check the agent grid and run history for progress.`;
         loadAgentStatus();
-      } catch (error) { officeStatus.textContent = error.message; }
+      } catch (error) { officeStatus.textContent = networkErrorMessage("Workflow dispatch", error); }
+      finally {
+        if (startAll) {
+          startAllButton.disabled = false;
+          startAllButton.textContent = "Start full team now";
+        }
+      }
     }
     document.querySelector("#start-all").addEventListener("click", () => startAgent("all"));
     document.querySelector("#load").addEventListener("click", connectAgentReports);
