@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#17130f">
+  <meta name="description" content="Private per-agent run reports for Awakening Studio.">
+  <title>Boss Office Agent Reports · Awakening Studio</title>
+  <style>
+    :root { color-scheme:dark; --bg:#17130f; --panel:#211b15; --ink:#f4eee5; --muted:#b9aa96; --amber:#e2a84f; --line:#453626; }
+    * { box-sizing:border-box; }
+    body { margin:0; background:radial-gradient(ellipse at 80% 0%,#392816 0,transparent 42%),var(--bg); color:var(--ink); font:16px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif; }
+    main { width:min(1080px,calc(100% - 40px)); margin:0 auto; padding:48px 0; }
+    h1,h2 { font-family:Georgia,"Times New Roman",serif; line-height:1.2; }
+    h1 { margin:8px 0; font-size:clamp(2.2rem,6vw,4rem); font-weight:500; }
+    h2 { margin:0; font-size:1.3rem; font-weight:500; }
+    p { color:var(--muted); margin:8px 0; }
+    .eyebrow { color:var(--amber); text-transform:uppercase; letter-spacing:.18em; font-size:.78rem; font-weight:700; }
+    .head { display:flex; align-items:flex-start; justify-content:space-between; gap:18px; flex-wrap:wrap; margin-bottom:22px; }
+    .actions { display:flex; align-items:center; gap:10px; }
+    a,button { border-radius:5px; padding:9px 13px; font:inherit; font-weight:700; }
+    a { color:var(--ink); border:1px solid var(--line); text-decoration:none; }
+    button { border:0; background:var(--amber); color:#17130f; cursor:pointer; }
+    button:disabled { opacity:.6; cursor:wait; }
+    #report-status { min-height:1.6em; margin:0 0 14px; }
+    .agent-list { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; }
+    .agent-card { min-width:0; padding:17px; border:1px solid var(--line); border-left:4px solid #786b5c; border-radius:7px; background:color-mix(in srgb,var(--panel) 90%,transparent); }
+    .agent-card.running { border-left-color:var(--amber); }
+    .agent-card.passed { border-left-color:#62b77b; }
+    .agent-card.failed { border-left-color:#e46e62; }
+    .agent-top { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; }
+    .agent-top p { font-size:.85rem; }
+    .status { flex:none; padding:3px 8px; border:1px solid var(--line); border-radius:99px; color:var(--muted); font-size:.75rem; font-weight:700; text-transform:uppercase; }
+    .status.running { color:#f4d39e; border-color:#88632e; }
+    .status.passed { color:#a5e0b5; border-color:#41684a; }
+    .status.failed { color:#f3a198; border-color:#82453e; }
+    .latest-report { margin:12px 0; overflow-wrap:anywhere; }
+    .report-meta { color:var(--muted); font-size:.82rem; }
+    .report-history { border-top:1px solid var(--line); padding-top:10px; }
+    .report-history summary { color:#f4d39e; cursor:pointer; font-size:.88rem; }
+    .history-entry { margin-top:10px; padding:10px; border:1px solid var(--line); border-radius:5px; background:#17130f; overflow-wrap:anywhere; }
+    .history-entry.failed { border-left:3px solid #e46e62; }
+    .history-entry.passed { border-left:3px solid #62b77b; }
+    .history-entry.running { border-left:3px solid var(--amber); }
+    .history-head { display:flex; justify-content:space-between; gap:8px; font-size:.82rem; }
+    .history-message { white-space:pre-wrap; font-size:.83rem; }
+    .empty { color:var(--muted); font-size:.88rem; }
+    @media (max-width:680px) { main { padding-top:30px; } .agent-list { grid-template-columns:1fr; } }
+  </style>
+</head>
+<body>
+  <main>
+    <header class="head">
+      <div>
+        <div class="eyebrow">Awakening · Boss Office</div>
+        <h1>Agent Reports</h1>
+        <p>Latest status and recent run reports for each pipeline role.</p>
+      </div>
+      <div class="actions">
+        <a href="/#boss-office">Back to Boss Office</a>
+        <button id="refresh" type="button">Refresh</button>
+      </div>
+    </header>
+    <p id="report-status" role="status" aria-live="polite">Loading agent reports…</p>
+    <section class="agent-list" id="agent-list" aria-label="Reports by agent"></section>
+  </main>
+  <script>
+    const token = sessionStorage.getItem("awakening-dashboard-token") || "";
+    const statusLine = document.querySelector("#report-status");
+    const agentList = document.querySelector("#agent-list");
+    const refreshButton = document.querySelector("#refresh");
+
+    function textNode(tag, className, value) {
+      const element = document.createElement(tag);
+      if (className) element.className = className;
+      if (value !== undefined && value !== null) element.textContent = value;
+      return element;
+    }
+
+    function formatDate(value) {
+      if (!value) return "No report time";
+      const date = new Date(value);
+      return Number.isNaN(date.getTime()) ? "Unknown time" : date.toLocaleString();
+    }
+
+    function renderAgent(agent, history) {
+      const reports = history.filter((entry) => entry.agent_name === agent.agent_name);
+      const latest = reports[0];
+      const card = textNode("article", `agent-card ${agent.status}`);
+      const top = textNode("div", "agent-top");
+      const identity = document.createElement("div");
+      identity.append(textNode("h2", "", agent.agent_name));
+      identity.append(textNode("p", "report-meta", `${agent.stage} · ${formatDate(agent.timestamp)}`));
+      top.append(identity);
+      top.append(textNode("span", `status ${agent.status}`, agent.status));
+      card.append(top);
+
+      const topic = latest?.current_topic || agent.current_topic;
+      card.append(textNode("p", "latest-report", topic ? `Topic: ${topic}` : "No topic recorded."));
+      const latestMessage = latest?.error_detail || latest?.message || agent.message;
+      if (latestMessage) card.append(textNode("p", "latest-report", latestMessage));
+
+      const historyPanel = document.createElement("details");
+      historyPanel.className = "report-history";
+      historyPanel.append(textNode("summary", "", `Recent reports · ${reports.length}`));
+      if (!reports.length) {
+        historyPanel.append(textNode("p", "empty", "No reports received for this agent yet."));
+      } else {
+        for (const report of reports) {
+          const entry = textNode("article", `history-entry ${report.status}`);
+          const heading = textNode("div", "history-head");
+          heading.append(textNode("strong", "", report.status));
+          heading.append(textNode("time", "", formatDate(report.timestamp)));
+          entry.append(heading);
+          if (report.current_topic) entry.append(textNode("p", "report-meta", `Topic: ${report.current_topic}`));
+          const message = report.error_detail || report.message;
+          if (message) entry.append(textNode("p", "history-message", message));
+          historyPanel.append(entry);
+        }
+      }
+      card.append(historyPanel);
+      return card;
+    }
+
+    async function loadReports() {
+      if (!token) {
+        statusLine.textContent = "Dashboard token missing. Return to Boss Office and connect again.";
+        return;
+      }
+      refreshButton.disabled = true;
+      try {
+        const response = await fetch("/api/dashboard-status", { headers: { Authorization: `Bearer ${token}` } });
+        if (!response.ok) {
+          if (response.status === 401) sessionStorage.removeItem("awakening-dashboard-token");
+          throw new Error(response.status === 401 ? "Dashboard token was not accepted. Return to Boss Office and reconnect." : "Agent reports could not be loaded.");
+        }
+        const data = await response.json();
+        const history = data.run_history || [];
+        agentList.replaceChildren(...(data.agent_roster || []).map((agent) => renderAgent(agent, history)));
+        statusLine.textContent = `Updated ${new Date().toLocaleTimeString()}. Reports refresh automatically every 30 seconds.`;
+      } catch (error) {
+        statusLine.textContent = error.message;
+      } finally {
+        refreshButton.disabled = false;
+      }
+    }
+
+    refreshButton.addEventListener("click", loadReports);
+    if (token) {
+      loadReports();
+      window.setInterval(loadReports, 30000);
+    } else {
+      window.location.replace("/#boss-office");
+    }
+  </script>
+</body>
+</html>

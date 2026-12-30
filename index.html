@@ -97,10 +97,10 @@
         <p>Video uploads are optional. YouTube OAuth credentials stay on your computer, and uploads default to unlisted.</p>
       </article>
     </section>
-    <article class="agent-office" aria-label="Boss Office agent controls">
+    <article class="agent-office" id="boss-office" aria-label="Boss Office agent controls">
       <div class="boss-head">
         <div><div class="eyebrow">Owner controls</div><h2>Boss Office</h2><p>Manage the team, start a run, and review each role. Status refreshes every 30 seconds.</p></div>
-        <div class="token-row"><input id="token" type="password" autocomplete="current-password" placeholder="Dashboard token" aria-label="Dashboard token"><button id="load">Connect</button></div>
+        <div class="token-row"><input id="token" type="password" autocomplete="current-password" placeholder="Dashboard token" aria-label="Dashboard token"><button id="load">View agent reports</button></div>
       </div>
       <div class="active-topic" aria-live="polite"><strong>Current Active Topic</strong><span id="active-topic">Waiting for a local run</span></div>
       <p class="office-status" id="office-status" role="status">Enter the dashboard token below to load local agent reports.</p>
@@ -123,6 +123,7 @@
     <article class="dashboard">
       <div class="dashboard-head">
         <div><h2>Channel progress</h2><p>Private YouTube metrics and monetization progress.</p></div>
+        <button id="load-metrics" type="button">Load channel metrics</button>
       </div>
       <p id="status" role="status">Metrics are private and load only after the Worker is connected to YouTube.</p>
       <div id="metrics" hidden>
@@ -241,6 +242,17 @@
         statusLine.textContent = `${data.channelTitle} · updated ${new Date(data.updatedAt).toLocaleString()}`;
       } catch (error) { statusLine.textContent = error.message; }
     }
+    async function connectAgentReports() {
+      const token = tokenInput.value.trim();
+      if (!token) { officeStatus.textContent = "Enter the dashboard token first."; return; }
+      officeStatus.textContent = "Checking dashboard token…";
+      try {
+        const response = await fetch("/api/dashboard-status", { headers: { Authorization: `Bearer ${token}` } });
+        if (!response.ok) throw new Error(response.status === 401 ? "Dashboard token was not accepted." : "Agent reports could not be loaded.");
+        sessionStorage.setItem("awakening-dashboard-token", token);
+        window.location.assign("/agent-reports.html");
+      } catch (error) { officeStatus.textContent = error.message; }
+    }
     async function sendRelayControl(action, extra = {}) {
       const token = tokenInput.value.trim();
       if (!token) { officeStatus.textContent = "Enter the dashboard token first."; return; }
@@ -273,7 +285,8 @@
       } catch (error) { officeStatus.textContent = error.message; }
     }
     document.querySelector("#start-all").addEventListener("click", () => startAgent("all"));
-    document.querySelector("#load").addEventListener("click", loadMetrics);
+    document.querySelector("#load").addEventListener("click", connectAgentReports);
+    document.querySelector("#load-metrics").addEventListener("click", loadMetrics);
     document.querySelector("#relay-pause").addEventListener("click", () => sendRelayControl("pause"));
     document.querySelector("#relay-resume").addEventListener("click", () => sendRelayControl("resume"));
     document.querySelector("#relay-clear").addEventListener("click", () => sendRelayControl("clear_failure"));
@@ -284,10 +297,7 @@
       const topic = document.querySelector("#next-topic").value.trim();
       if (topic) sendRelayControl("set_topic", { topic });
     });
-    tokenInput.addEventListener("input", () => {
-      if (tokenInput.value.trim()) loadAgentStatus();
-    });
-    tokenInput.addEventListener("keydown", (event) => { if (event.key === "Enter") loadMetrics(); });
+    tokenInput.addEventListener("keydown", (event) => { if (event.key === "Enter") connectAgentReports(); });
     if (tokenInput.value) loadMetrics();
     window.setInterval(loadAgentStatus, 30000);
   </script>
