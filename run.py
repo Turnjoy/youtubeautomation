@@ -238,6 +238,8 @@ def _artifact_role(state, role, stage, topic, path, operation, decode, *args, **
     from pipeline.relay_state import run_role
     path = Path(path)
     if role in state["completed_roles"] and path.is_file():
+        if decode is json.loads:
+            return decode(path.read_text(encoding="utf-8"))
         return decode(path)
     if role in state["completed_roles"]:
         state["completed_roles"].remove(role)

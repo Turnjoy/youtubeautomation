@@ -12,7 +12,8 @@ from reportlab.lib.enums import TA_CENTER, TA_JUSTIFY, TA_LEFT
 from reportlab.lib.pagesizes import inch
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import inch as unit
-from reportlab.platypus import BaseDocTemplate, Frame, Image, PageTemplate, Paragraph, PageBreak, Spacer, TableOfContents
+from reportlab.platypus import BaseDocTemplate, Frame, Image, PageTemplate, Paragraph, PageBreak, Spacer
+from reportlab.platypus.tableofcontents import TableOfContents
 from run import gemini, load_env, parse_json
 
 ROOT = Path(__file__).resolve().parent
