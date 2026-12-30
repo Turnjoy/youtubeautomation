@@ -122,7 +122,8 @@ def gemini_json(prompt, model=PRIMARY_GEMINI_MODEL, max_tokens=4096):
                 raise RuntimeError(f"Gemini returned invalid JSON after one retry: {exc}") from exc
             retry_prompt = (
                 f"{prompt}\n\nYour previous response was not valid JSON ({exc.msg}). "
-                "Return one complete JSON value only, with properly escaped strings and no Markdown fences."
+                "Return one complete JSON value only, with properly escaped strings and no Markdown fences. "
+                "Do not truncate; close every string, array, and object."
             )
     raise AssertionError("Gemini JSON retry loop exited unexpectedly")
 
@@ -206,10 +207,84 @@ def image_url(prompt, seed):
     return f"https://image.pollinations.ai/prompt/{encoded}?width=1280&height=720&seed={seed}&nologo=true&model=flux"
 
 
+def _redact_download_url(url):
+    parsed = urllib.parse.urlsplit(url)
+    hostname = parsed.hostname or "[REDACTED]"
+    if ":" in hostname and not hostname.startswith("["):
+        hostname = f"[{hostname}]"
+    if parsed.port:
+        hostname = f"{hostname}:{parsed.port}"
+    secret_names = {
+        "key", "apikey", "accesskey", "token", "accesstoken", "refreshtoken",
+        "secret", "clientsecret", "password", "auth", "authorization",
+        "signature", "sig", "credential", "credentials",
+    }
+    query = []
+    for name, value in urllib.parse.parse_qsl(parsed.query, keep_blank_values=True):
+        normalized = re.sub(r"[^a-z0-9]", "", name.casefold())
+        if normalized in secret_names or normalized.endswith(
+            ("apikey", "accesstoken", "refreshtoken", "clientsecret", "password", "signature", "credential")
+        ):
+            value = "[REDACTED]"
+        query.append((name, value))
+    return urllib.parse.urlunsplit(
+        (parsed.scheme, hostname, parsed.path, urllib.parse.urlencode(query), "")
+    )
+
+
+def _redact_download_diagnostic(value):
+    from pipeline.reporter import redact_sensitive
+
+    text = redact_sensitive(str(value))
+    text = re.sub(r"(?i)(Bearer\s+)[A-Za-z0-9._~+/-]+=*", r"\1[REDACTED]", text)
+    text = re.sub(
+        r"(?i)([\"']?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|secret|token|password|authorization|signature|credential)[\"']?\s*[:=]\s*[\"']?)[^\"'\s,}&]+",
+        r"\1[REDACTED]",
+        text,
+    )
+    return re.sub(
+        r"https?://[^\s\"'<>]+",
+        lambda match: _redact_download_url(match.group(0)),
+        text,
+    )
+
+
+def _generate_fallback_image(path):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-f", "lavfi", "-i", "color=c=0x17120e:s=1280x720",
+            "-frames:v", "1", str(path),
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return path
+
+
 def download(url, path):
     req = urllib.request.Request(url, headers={"User-Agent": "AwakeningStudio/1.0"})
-    with urllib.request.urlopen(req, timeout=120) as r:
-        path.write_bytes(r.read())
+    try:
+        with urllib.request.urlopen(req, timeout=120) as response:
+            path = Path(path)
+            path.write_bytes(response.read())
+            return path
+    except urllib.error.HTTPError as error:
+        try:
+            body = error.read().decode("utf-8", errors="replace")
+        finally:
+            error.close()
+        safe_url = _redact_download_url(url)
+        safe_body = _redact_download_diagnostic(body)[:1500] or "<empty response body>"
+        print(f"Image download HTTP {error.code} for {safe_url}; response: {safe_body}")
+        if error.code in {402, 403, 429}:
+            print(f"Using a local generated fallback frame for HTTP {error.code}.")
+            return _generate_fallback_image(path)
+        raise RuntimeError(
+            f"Image download failed with HTTP {error.code} for {safe_url}; response: {safe_body}"
+        ) from None
 
 
 def synthesize_voice(text, audio_path, voice):

@@ -68,6 +68,7 @@ class GeminiJSONTest(unittest.TestCase):
         self.assertEqual(result, {"topics": ["A topic"]})
         self.assertEqual(gemini.call_count, 2)
         self.assertIn("previous response was not valid JSON", gemini.call_args.args[0])
+        self.assertIn("Do not truncate", gemini.call_args.args[0])
 
     def test_invalid_json_after_retry_fails_clearly(self):
         with patch.object(run, "gemini", return_value="{") as gemini:
