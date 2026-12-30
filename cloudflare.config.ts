@@ -17,7 +17,6 @@ export default defineConfig({
       REPORT_EMAIL: bindings.secret(),
       DASHBOARD_TOKEN: bindings.secret(),
       REPORT_API_SECRET: bindings.secret(),
-      GITHUB_ACTIONS_TOKEN: bindings.secret(),
     },
     triggers: [triggers.scheduled({ schedule: "0 22 * * *" })],
     observability: {

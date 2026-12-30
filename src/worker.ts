@@ -61,6 +61,10 @@ const AGENT_LOG_PREFIX = "agent-run:";
 const AGENT_LOG_LIMIT = 500;
 const MAX_REPORT_MESSAGE = 2000;
 
+function githubActionsToken(): string {
+  return (env as unknown as { GITHUB_ACTIONS_TOKEN?: string }).GITHUB_ACTIONS_TOKEN ?? "";
+}
+
 function dateOnly(date: Date): string {
   return date.toISOString().slice(0, 10);
 }
@@ -206,7 +210,7 @@ async function dashboardAgentStatus(): Promise<Response> {
     run_history: logs.slice(0, 50),
     relay_state: relayState,
     relay_control: relayControl,
-    start_now_configured: Boolean(env.GITHUB_ACTIONS_TOKEN),
+    start_now_configured: Boolean(githubActionsToken()),
   }, { headers: { "Cache-Control": "private, max-age=20" } });
 }
 
@@ -218,11 +222,12 @@ async function relayEndpoint(request: Request, url: URL): Promise<Response> {
       env.STATE.get<Record<string, unknown>>("relay-control", "json"),
     ]);
     const lastDispatch = await env.STATE.get<Record<string, unknown>>("boss-last-dispatch", "json");
-    return Response.json({ relay_state: relayState, control, start_now_configured: Boolean(env.GITHUB_ACTIONS_TOKEN), last_dispatch: lastDispatch }, { headers: { "Cache-Control": "no-store" } });
+    return Response.json({ relay_state: relayState, control, start_now_configured: Boolean(githubActionsToken()), last_dispatch: lastDispatch }, { headers: { "Cache-Control": "no-store" } });
   }
   if (url.pathname === "/api/relay/start" && request.method === "POST") {
     if (!(await authorized(request))) return Response.json({ error: "Unauthorized" }, { status: 401 });
-    if (!env.GITHUB_ACTIONS_TOKEN) {
+    const actionsToken = githubActionsToken();
+    if (!actionsToken) {
       return Response.json({ error: "Start now needs the GITHUB_ACTIONS_TOKEN Worker secret. See the Boss Office setup instructions." }, { status: 503 });
     }
     let data: Record<string, unknown>;
@@ -236,7 +241,7 @@ async function relayEndpoint(request: Request, url: URL): Promise<Response> {
     const response = await fetch("https://api.github.com/repos/Turnjoy/youtubeautomation/actions/workflows/daily-relay.yml/dispatches", {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${env.GITHUB_ACTIONS_TOKEN}`,
+        Authorization: `Bearer ${actionsToken}`,
         Accept: "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
         "Content-Type": "application/json",
