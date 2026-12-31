@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, TypeVar
 
+from pipeline.lessons import agent_prompt_context
 from pipeline.reporter import redact_sensitive, report_status, sync_relay_state
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -125,7 +126,8 @@ def run_role(state: dict[str, Any], role: str, stage: str, topic: str, operation
     save_state(state)
     report_status(role, stage, topic, "running")
     try:
-        result = operation(*args, **kwargs)
+        with agent_prompt_context(role):
+            result = operation(*args, **kwargs)
     except Exception:
         detail = redact_sensitive(traceback.format_exc())[-2000:]
         summary = detail.strip().splitlines()[-1] if detail.strip() else "Unknown role error"

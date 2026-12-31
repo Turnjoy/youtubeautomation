@@ -1,0 +1,464 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#17130f">
+  <meta name="description" content="Awakening Studio agent handoffs and learned corrections.">
+  <title>Boss Office · Awakening Studio</title>
+  <style>
+    :root { color-scheme:dark; --bg:#17130f; --panel:#211b15; --ink:#f4eee5; --muted:#b9aa96; --amber:#e2a84f; --line:#453626; --green:#62b77b; --red:#e46e62; }
+    * { box-sizing:border-box; }
+    body { margin:0; background:radial-gradient(ellipse at 80% 0%,#392816 0,transparent 42%),var(--bg); color:var(--ink); font:16px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif; }
+    main { width:min(1120px,calc(100% - 40px)); margin:0 auto; padding:42px 0; }
+    h1,h2,h3 { font-family:Georgia,"Times New Roman",serif; line-height:1.2; }
+    h1 { margin:8px 0; font-size:clamp(2.2rem,6vw,4rem); font-weight:500; }
+    h2 { margin:0; font-size:1.35rem; font-weight:500; }
+    h3 { margin:0; font-size:1.05rem; font-weight:500; }
+    p { color:var(--muted); margin:8px 0; }
+    a,button { border-radius:5px; padding:9px 13px; font:inherit; font-weight:700; }
+    a { color:var(--ink); border:1px solid var(--line); text-decoration:none; }
+    button { border:0; background:var(--amber); color:#17130f; cursor:pointer; }
+    button.secondary { background:transparent; border:1px solid var(--line); color:var(--ink); }
+    button:disabled { opacity:.55; cursor:not-allowed; }
+    input,select,textarea { max-width:100%; padding:10px; border:1px solid var(--line); border-radius:5px; background:#17130f; color:var(--ink); font:inherit; }
+    textarea { width:100%; min-height:110px; resize:vertical; }
+    .head { display:flex; align-items:flex-start; justify-content:space-between; gap:18px; flex-wrap:wrap; margin-bottom:18px; }
+    .eyebrow { color:var(--amber); text-transform:uppercase; letter-spacing:.18em; font-size:.78rem; font-weight:700; }
+    .actions,.auth,.controls,.lesson-form { display:flex; gap:9px; flex-wrap:wrap; align-items:center; }
+    .auth { margin:18px 0; }
+    .auth input { min-width:min(340px,100%); }
+    .panel { margin:18px 0; padding:18px; border:1px solid var(--line); border-radius:7px; background:color-mix(in srgb,var(--panel) 90%,transparent); }
+    .panel-head { display:flex; justify-content:space-between; align-items:baseline; gap:12px; flex-wrap:wrap; margin-bottom:12px; }
+    .status-line { min-height:1.6em; }
+    .controls input { min-width:190px; }
+    .agent-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; }
+    .agent-card,.handoff,.lesson { min-width:0; padding:14px; border:1px solid var(--line); border-left:4px solid #786b5c; border-radius:6px; background:#17130f; overflow-wrap:anywhere; }
+    .agent-card.running,.handoff.running { border-left-color:var(--amber); }
+    .agent-card.passed,.handoff.completed,.handoff.handed-over { border-left-color:var(--green); }
+    .agent-card.failed,.handoff.failed { border-left-color:var(--red); }
+    .agent-top,.handoff-top,.lesson-top { display:flex; justify-content:space-between; align-items:flex-start; gap:10px; flex-wrap:wrap; }
+    .meta { color:var(--muted); font-size:.82rem; }
+    .badge { flex:none; padding:3px 8px; border:1px solid var(--line); border-radius:99px; color:var(--muted); font-size:.72rem; font-weight:700; text-transform:uppercase; letter-spacing:.04em; }
+    .badge.running { color:#f4d39e; border-color:#88632e; }
+    .badge.completed,.badge.handed-over { color:#a5e0b5; border-color:#41684a; }
+    .badge.failed { color:#f3a198; border-color:#82453e; }
+    .summary { margin:10px 0; white-space:pre-wrap; }
+    details { border-top:1px solid var(--line); padding-top:9px; }
+    summary { color:#f4d39e; cursor:pointer; font-size:.86rem; }
+    pre { max-height:360px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; font:.78rem/1.5 ui-monospace,Consolas,monospace; color:#e4d8c8; }
+    .feed,.lesson-list { display:grid; gap:10px; }
+    .lesson-form { align-items:flex-start; }
+    .lesson-form select { min-width:min(250px,100%); }
+    .lesson-form textarea { flex:1 1 400px; }
+    .lesson-actions { display:flex; gap:8px; align-items:center; }
+    .lesson.disabled { opacity:.7; }
+    .empty { padding:14px; border:1px dashed var(--line); border-radius:5px; color:var(--muted); }
+    @media (max-width:720px) { main { padding-top:28px; } .agent-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+    @media (max-width:480px) { .agent-grid { grid-template-columns:1fr; } }
+  </style>
+</head>
+<body>
+  <main>
+    <header class="head">
+      <div>
+        <div class="eyebrow">Awakening · Owner controls</div>
+        <h1>Boss Office</h1>
+        <p>Real agent handoffs, relay controls, and shared lessons for future runs.</p>
+      </div>
+      <nav class="actions" aria-label="Site navigation">
+        <a href="/">Dashboard</a>
+        <a href="/james-office.html">James Office</a>
+      </nav>
+    </header>
+
+    <form class="auth" id="boss-auth">
+      <input id="boss-token" type="password" autocomplete="current-password" aria-label="Dashboard token" placeholder="Dashboard token">
+      <button type="submit">Connect to Boss Office</button>
+      <button id="refresh" class="secondary" type="button">Refresh</button>
+    </form>
+    <p id="office-status" class="status-line" role="status" aria-live="polite">Enter your dashboard token to load real agent reports and saved lessons.</p>
+
+    <section class="panel" aria-labelledby="control-heading">
+      <div class="panel-head"><h2 id="control-heading">Relay controls</h2><span id="relay-info" class="meta">No relay checkpoint loaded.</span></div>
+      <div class="controls">
+        <button id="start-all" type="button">Start full team now</button>
+        <button id="relay-pause" class="secondary" type="button">Pause relay</button>
+        <button id="relay-resume" class="secondary" type="button">Resume relay</button>
+        <select id="retry-role" aria-label="Role to retry"><option value="">Choose a role to retry</option></select>
+        <button id="relay-retry" class="secondary" type="button">Retry role</button>
+        <button id="relay-clear" class="secondary" type="button">Clear failure</button>
+        <input id="next-topic" type="text" maxlength="300" placeholder="Next topic override" aria-label="Next topic override">
+        <button id="relay-topic" type="button">Set next topic</button>
+      </div>
+      <p id="setup-note" class="meta"></p>
+    </section>
+
+    <section class="panel" aria-labelledby="handoff-heading">
+      <div class="panel-head">
+        <div><h2 id="handoff-heading">Agent Handoff Reports</h2><p>Newest reports first. Summaries are based on recorded Worker reports and later handoffs.</p></div>
+      </div>
+      <div id="handoff-feed" class="feed" aria-live="polite"></div>
+    </section>
+
+    <section class="panel" aria-labelledby="team-heading">
+      <div class="panel-head"><h2 id="team-heading">Pipeline agents</h2><span class="meta">Current Worker roster and status</span></div>
+      <div id="agent-grid" class="agent-grid"></div>
+    </section>
+
+    <section class="panel" aria-labelledby="lessons-heading">
+      <div class="panel-head">
+        <div><h2 id="lessons-heading">Talk to Agents / Give Correction</h2><p>Saved instructions are shared with future model prompts; global rules apply to every prompted agent.</p></div>
+      </div>
+      <form id="lesson-form">
+        <div class="lesson-form">
+          <label for="lesson-target" class="meta">Target</label>
+          <select id="lesson-target" aria-label="Lesson target">
+            <option value="all">All Agents (Global Rule)</option>
+          </select>
+          <textarea id="lesson-message" maxlength="4000" required placeholder="Write an instruction or correction for future runs."></textarea>
+          <button id="save-lesson" type="submit">Save Instruction / Correction</button>
+        </div>
+      </form>
+      <p id="lesson-status" class="status-line" role="status" aria-live="polite"></p>
+      <h3>Learned Rules &amp; Corrections</h3>
+      <div id="lesson-list" class="lesson-list"></div>
+    </section>
+  </main>
+
+  <script>
+    const authForm = document.querySelector("#boss-auth");
+    const tokenInput = document.querySelector("#boss-token");
+    const officeStatus = document.querySelector("#office-status");
+    const lessonStatus = document.querySelector("#lesson-status");
+    const lessonForm = document.querySelector("#lesson-form");
+    const lessonTarget = document.querySelector("#lesson-target");
+    const lessonMessage = document.querySelector("#lesson-message");
+    const lessonList = document.querySelector("#lesson-list");
+    const agentGrid = document.querySelector("#agent-grid");
+    const handoffFeed = document.querySelector("#handoff-feed");
+    const refreshButton = document.querySelector("#refresh");
+    let token = sessionStorage.getItem("awakening-dashboard-token") || "";
+    let roster = [];
+
+    tokenInput.value = token;
+
+    function element(tag, className, value) {
+      const item = document.createElement(tag);
+      if (className) item.className = className;
+      if (value !== undefined && value !== null) item.textContent = value;
+      return item;
+    }
+
+    function formatDate(value) {
+      if (!value) return "No report timestamp";
+      const date = new Date(value);
+      return Number.isNaN(date.getTime()) ? "Unknown time" : date.toLocaleString();
+    }
+
+    async function requestJson(path, options = {}) {
+      const response = await fetch(path, {
+        ...options,
+        headers: {
+          Authorization: `Bearer ${token}`,
+          ...(options.body ? { "Content-Type": "application/json" } : {}),
+          ...options.headers,
+        },
+      });
+      const body = await response.text();
+      let data = null;
+      try { data = body ? JSON.parse(body) : null; } catch {}
+      if (response.status === 401) {
+        token = "";
+        tokenInput.value = "";
+        sessionStorage.removeItem("awakening-dashboard-token");
+        officeStatus.textContent = "The dashboard token was not accepted. Enter it again to reconnect.";
+      }
+      if (!response.ok) {
+        throw new Error(data?.error || body || `Request failed (HTTP ${response.status}).`);
+      }
+      return data;
+    }
+
+    function addAgentOptions() {
+      const selected = lessonTarget.value;
+      lessonTarget.replaceChildren(new Option("All Agents (Global Rule)", "all"));
+      for (const agent of roster) lessonTarget.add(new Option(agent.agent_name, agent.agent_name));
+      if ([...lessonTarget.options].some((option) => option.value === selected)) lessonTarget.value = selected;
+    }
+
+    function handoffTarget(reports, index) {
+      const current = reports[index];
+      if (current.status !== "passed" || !current.current_topic) return "";
+      return reports.slice(index + 1).find((candidate) =>
+        candidate.agent_name !== current.agent_name
+        && candidate.current_topic === current.current_topic
+        && ["running", "passed", "failed"].includes(candidate.status)
+      )?.agent_name || "";
+    }
+
+    function reportSummary(report, badge, nextAgent) {
+      const topic = report.current_topic;
+      if (report.status === "failed") {
+        const reason = report.error_detail || report.message || "No failure reason was recorded.";
+        return `I failed because of: ${reason}`;
+      }
+      if (report.status === "running") return topic ? `I am working on: ${topic}.` : "I am running; no topic was recorded.";
+      if (badge === "Handed Over") return `This is my topic: ${topic}. I have handed it over to ${nextAgent}.`;
+      return topic ? `I have completed my work on: ${topic}.` : "I have completed this reported step.";
+    }
+
+    function renderReport(report, badge, nextAgent) {
+      const card = element("article", `handoff ${badge.toLowerCase().replaceAll(" ", "-")}`);
+      const header = element("div", "handoff-top");
+      const identity = element("div");
+      identity.append(element("h3", "", report.agent_name));
+      identity.append(element("div", "meta", `${report.stage || "pipeline"} · ${formatDate(report.timestamp)}`));
+      header.append(identity);
+      header.append(element("span", `badge ${badge.toLowerCase().replaceAll(" ", "-")}`, badge));
+      card.append(header);
+      card.append(element("p", "summary", reportSummary(report, badge, nextAgent)));
+      const details = document.createElement("details");
+      details.append(element("summary", "", "Recorded report details"));
+      details.append(element("pre", "", JSON.stringify(report, null, 2)));
+      card.append(details);
+      return card;
+    }
+
+    function renderHandoffs(data) {
+      const reports = [...(data.run_history || [])]
+        .filter((report) => report && typeof report.agent_name === "string")
+        .sort((left, right) => Date.parse(left.timestamp || "") - Date.parse(right.timestamp || ""));
+      const cards = [];
+      for (let index = 0; index < reports.length; index++) {
+        const report = reports[index];
+        const nextAgent = handoffTarget(reports, index);
+        const badge = report.status === "failed" ? "Failed"
+          : report.status === "running" ? "Running"
+            : nextAgent ? "Handed Over" : "Completed";
+        cards.push({ timestamp: Date.parse(report.timestamp || "") || 0, card: renderReport(report, badge, nextAgent) });
+      }
+      const reportedAgents = new Set(reports.map((report) => report.agent_name));
+      for (const agent of roster) {
+        if (reportedAgents.has(agent.agent_name)) continue;
+        const status = ["running", "passed", "failed"].includes(agent.status) ? agent.status : "pending";
+        const pending = {
+          agent_name: agent.agent_name,
+          stage: agent.stage,
+          timestamp: agent.timestamp,
+          current_topic: agent.current_topic,
+          status,
+          message: agent.message,
+        };
+        const badge = status === "running" ? "Running"
+          : status === "failed" ? "Failed"
+            : status === "passed" ? "Completed" : "Pending";
+        cards.push({ timestamp: Date.parse(pending.timestamp || "") || 0, card: renderReport(pending, badge, "") });
+      }
+      cards.sort((left, right) => right.timestamp - left.timestamp);
+      handoffFeed.replaceChildren(...cards.map((entry) => entry.card));
+      if (!cards.length) handoffFeed.append(element("p", "empty", "No agent reports are available from the Worker yet."));
+    }
+
+    function renderAgents(data) {
+      roster = data.agent_roster || [];
+      addAgentOptions();
+      agentGrid.replaceChildren();
+      const retryRole = document.querySelector("#retry-role");
+      const currentRetry = retryRole.value;
+      retryRole.replaceChildren(new Option("Choose a role to retry", ""));
+      for (const agent of roster) {
+        retryRole.add(new Option(agent.agent_name, agent.agent_name));
+        const card = element("article", `agent-card ${agent.status || "idle"}`);
+        const header = element("div", "agent-top");
+        header.append(element("h3", "", agent.agent_name));
+        header.append(element("span", `badge ${agent.status || ""}`, agent.status || "pending"));
+        card.append(header);
+        card.append(element("p", "meta", `${agent.stage} · ${agent.current_topic || "No current topic"}`));
+        const start = element("button", "secondary", "Start this role now");
+        start.type = "button";
+        start.disabled = !data.start_now_configured;
+        start.addEventListener("click", () => startAgent(agent.agent_name));
+        card.append(start);
+        agentGrid.append(card);
+      }
+      if ([...retryRole.options].some((option) => option.value === currentRetry)) retryRole.value = currentRetry;
+      renderHandoffs(data);
+
+      const relay = data.relay_state;
+      document.querySelector("#relay-info").textContent = relay
+        ? `${relay.paused ? "Paused" : "Ready"} · ${relay.current_role ? `Current role: ${relay.current_role}` : relay.failed_role ? `Failed role: ${relay.failed_role}` : "Between roles"} · ${relay.completed_roles?.length || 0} roles complete · ${relay.episodes_completed_this_week || 0} completed this week`
+        : "No relay checkpoint has reached the Worker yet.";
+      document.querySelector("#setup-note").textContent = data.start_now_configured
+        ? ""
+        : "Start now requires the existing GITHUB_ACTIONS_TOKEN Worker secret. Other dashboard controls remain available.";
+      if (relay?.failed_role && [...retryRole.options].some((option) => option.value === relay.failed_role)) retryRole.value = relay.failed_role;
+    }
+
+    function renderLessons(lessons) {
+      lessonList.replaceChildren();
+      for (const lesson of lessons) {
+        const card = element("article", `lesson ${lesson.enabled ? "" : "disabled"}`);
+        const heading = element("div", "lesson-top");
+        const target = lesson.target === "all" ? "All Agents (Global Rule)" : lesson.target;
+        const details = element("div");
+        details.append(element("h3", "", target));
+        details.append(element("div", "meta", `${lesson.enabled ? "Enabled" : "Paused"} · Saved ${formatDate(lesson.timestamp)}`));
+        heading.append(details);
+        const actions = element("div", "lesson-actions");
+        const toggle = element("button", "secondary", lesson.enabled ? "Pause rule" : "Enable rule");
+        toggle.type = "button";
+        toggle.addEventListener("click", () => updateLesson(lesson.id, { enabled: !lesson.enabled }));
+        const remove = element("button", "secondary", "Delete");
+        remove.type = "button";
+        remove.addEventListener("click", () => deleteLesson(lesson.id));
+        actions.append(toggle, remove);
+        heading.append(actions);
+        card.append(heading);
+        card.append(element("p", "summary", lesson.message));
+        lessonList.append(card);
+      }
+      if (!lessons.length) lessonList.append(element("p", "empty", "No learned rules or corrections have been saved."));
+    }
+
+    async function loadOffice() {
+      if (!token) return;
+      try {
+        const data = await requestJson("/api/dashboard-status");
+        renderAgents(data);
+        officeStatus.textContent = `Updated ${new Date().toLocaleTimeString()}.`;
+      } catch (error) {
+        officeStatus.textContent = error instanceof Error ? error.message : String(error);
+      }
+    }
+
+    async function loadLessons() {
+      if (!token) return;
+      try {
+        const data = await requestJson("/api/boss/lessons");
+        renderLessons(data.lessons || []);
+        lessonStatus.textContent = "";
+      } catch (error) {
+        lessonStatus.textContent = error instanceof Error ? error.message : String(error);
+      }
+    }
+
+    async function refreshOffice() {
+      if (!token) {
+        officeStatus.textContent = "Enter your dashboard token to connect. This page will not redirect.";
+        return;
+      }
+      refreshButton.disabled = true;
+      await Promise.all([loadOffice(), loadLessons()]);
+      refreshButton.disabled = false;
+    }
+
+    async function sendControl(action, extra = {}) {
+      if (!token) return;
+      try {
+        await requestJson("/api/relay/control", { method: "POST", body: JSON.stringify({ action, ...extra }) });
+        officeStatus.textContent = "Control saved. The relay applies it at its next check-in or role boundary.";
+        await loadOffice();
+      } catch (error) {
+        officeStatus.textContent = error instanceof Error ? error.message : String(error);
+      }
+    }
+
+    async function startAgent(agent) {
+      if (!token) return;
+      const button = document.querySelector("#start-all");
+      if (agent === "all") {
+        button.disabled = true;
+        button.textContent = "Starting full team…";
+      }
+      try {
+        const result = await requestJson("/api/relay/start", {
+          method: "POST",
+          body: JSON.stringify({ agent, topic: document.querySelector("#next-topic").value.trim() }),
+        });
+        officeStatus.textContent = `${agent} workflow started on GitHub Actions.`;
+        if (result?.dispatch) await loadOffice();
+      } catch (error) {
+        officeStatus.textContent = error instanceof Error ? error.message : String(error);
+      } finally {
+        if (agent === "all") {
+          button.disabled = false;
+          button.textContent = "Start full team now";
+        }
+      }
+    }
+
+    async function saveLesson(event) {
+      event.preventDefault();
+      const message = lessonMessage.value.trim();
+      if (!message) return;
+      const button = document.querySelector("#save-lesson");
+      button.disabled = true;
+      lessonStatus.textContent = "Saving instruction…";
+      try {
+        await requestJson("/api/boss/lessons", {
+          method: "POST",
+          body: JSON.stringify({ target: lessonTarget.value, message }),
+        });
+        lessonMessage.value = "";
+        lessonStatus.textContent = "Instruction saved for future runs.";
+        await loadLessons();
+      } catch (error) {
+        lessonStatus.textContent = error instanceof Error ? error.message : String(error);
+      } finally {
+        button.disabled = false;
+      }
+    }
+
+    async function updateLesson(id, update) {
+      try {
+        await requestJson(`/api/boss/lessons/${encodeURIComponent(id)}`, {
+          method: "PATCH",
+          body: JSON.stringify(update),
+        });
+        await loadLessons();
+      } catch (error) {
+        lessonStatus.textContent = error instanceof Error ? error.message : String(error);
+      }
+    }
+
+    async function deleteLesson(id) {
+      if (!window.confirm("Delete this learned rule permanently?")) return;
+      try {
+        await requestJson(`/api/boss/lessons/${encodeURIComponent(id)}`, { method: "DELETE" });
+        lessonStatus.textContent = "Instruction deleted.";
+        await loadLessons();
+      } catch (error) {
+        lessonStatus.textContent = error instanceof Error ? error.message : String(error);
+      }
+    }
+
+    authForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      token = tokenInput.value.trim();
+      if (!token) {
+        officeStatus.textContent = "Enter your dashboard token to connect.";
+        return;
+      }
+      sessionStorage.setItem("awakening-dashboard-token", token);
+      await refreshOffice();
+    });
+    refreshButton.addEventListener("click", refreshOffice);
+    lessonForm.addEventListener("submit", saveLesson);
+    document.querySelector("#start-all").addEventListener("click", () => startAgent("all"));
+    document.querySelector("#relay-pause").addEventListener("click", () => sendControl("pause"));
+    document.querySelector("#relay-resume").addEventListener("click", () => sendControl("resume"));
+    document.querySelector("#relay-clear").addEventListener("click", () => sendControl("clear_failure"));
+    document.querySelector("#relay-retry").addEventListener("click", () => {
+      const role = document.querySelector("#retry-role").value;
+      if (role) sendControl("retry_role", { role });
+    });
+    document.querySelector("#relay-topic").addEventListener("click", () => {
+      const topic = document.querySelector("#next-topic").value.trim();
+      if (topic) sendControl("set_topic", { topic });
+    });
+    if (token) refreshOffice();
+    window.setInterval(() => { if (token) refreshOffice(); }, 30000);
+  </script>
+</body>
+</html>

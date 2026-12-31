@@ -15,6 +15,7 @@ from reportlab.lib.units import inch as unit
 from reportlab.platypus import BaseDocTemplate, Frame, Image, PageTemplate, Paragraph, PageBreak, Spacer
 from reportlab.platypus.tableofcontents import TableOfContents
 from run import gemini, gemini_json, load_env
+from pipeline.lessons import load_active_lessons
 
 ROOT = Path(__file__).resolve().parent
 ORDER = [ROOT / "book_chapters" / "00_origin", ROOT / "book_chapters" / "01_episodes"]
@@ -276,6 +277,7 @@ def _main():
 
 def main():
     load_env()
+    load_active_lessons()
     from pipeline.relay_state import RelayRoleFailed
     try:
         _main()

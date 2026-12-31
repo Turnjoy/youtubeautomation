@@ -15,6 +15,8 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
+from pipeline.lessons import load_active_lessons, system_prompt_with_lessons
+
 ROOT = Path(__file__).resolve().parent
 ORIGIN_TITLES = {"1a": "Humanity Once Lived Free", "1b": "Before Money, Debt, and Coerced Work"}
 BEATS = ["Religion", "Economics", "Politics", "Debt", "Awakening"]
@@ -57,7 +59,8 @@ def gemini(prompt, model=PRIMARY_GEMINI_MODEL, max_tokens=4096, json_mode=True):
     key = os.environ.get("GEMINI_API_KEY")
     if not key:
         raise RuntimeError("Set GEMINI_API_KEY in the local .env file")
-    body = {"system_instruction": {"parts": [{"text": "Follow this channel doctrine exactly. Return only the requested format.\n\nBOOK BIBLE:\n" + bible + "\n\nHISTORY JSON:\n" + json.dumps(history, ensure_ascii=False)}]},
+    system_instruction = "Follow this channel doctrine exactly. Return only the requested format.\n\nBOOK BIBLE:\n" + bible + "\n\nHISTORY JSON:\n" + json.dumps(history, ensure_ascii=False)
+    body = {"system_instruction": {"parts": [{"text": system_prompt_with_lessons(system_instruction)}]},
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
             "generationConfig": {"temperature": 0.72, "maxOutputTokens": max_tokens}}
     if json_mode:
@@ -533,6 +536,7 @@ def main():
     args = parser.parse_args()
     if args.batch < 1:
         raise SystemExit("--batch must be at least 1")
+    load_active_lessons()
     from pipeline.relay_state import RelayRoleFailed, load_state, run_role, save_state, start_topic, sync_controls, wait_if_paused
     state = load_state()
     sync_controls(state)

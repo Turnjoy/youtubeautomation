@@ -57,9 +57,19 @@ type AgentLog = {
   retry_passed: boolean;
 };
 
+type BossLesson = {
+  id: string;
+  target: string;
+  message: string;
+  timestamp: string;
+  enabled: boolean;
+};
+
 const AGENT_LOG_PREFIX = "agent-run:";
 const AGENT_LOG_LIMIT = 500;
 const MAX_REPORT_MESSAGE = 2000;
+const BOSS_LESSON_PREFIX = "boss-lesson:";
+const MAX_BOSS_LESSON_MESSAGE = 4000;
 
 function githubActionsToken(): string {
   return env.GITHUB_ACTIONS_TOKEN ?? "";
@@ -134,6 +144,126 @@ async function reportAuthorized(request: Request): Promise<boolean> {
   const header = request.headers.get("Authorization") ?? "";
   const provided = header.startsWith("Bearer ") ? header.slice(7) : "";
   return Boolean(provided && env.REPORT_API_SECRET && (await sameSecret(provided, env.REPORT_API_SECRET)));
+}
+
+function validBossLessonTarget(target: string): boolean {
+  return target === "all" || AGENT_ROSTER.some((agent) => agent.agent_name === target);
+}
+
+function isBossLesson(value: unknown): value is BossLesson {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const lesson = value as Record<string, unknown>;
+  return typeof lesson.id === "string"
+    && typeof lesson.target === "string"
+    && validBossLessonTarget(lesson.target)
+    && typeof lesson.message === "string"
+    && typeof lesson.timestamp === "string"
+    && typeof lesson.enabled === "boolean";
+}
+
+async function listBossLessons(): Promise<BossLesson[]> {
+  const keys: string[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await env.STATE.list({
+      prefix: BOSS_LESSON_PREFIX,
+      limit: 1000,
+      ...(cursor ? { cursor } : {}),
+    });
+    keys.push(...page.keys.map((key) => key.name));
+    cursor = page.list_complete ? undefined : page.cursor;
+  } while (cursor);
+
+  const values = await Promise.all(keys.map((key) => env.STATE.get<unknown>(key, "json")));
+  return values.filter(isBossLesson).sort((left, right) => right.timestamp.localeCompare(left.timestamp));
+}
+
+async function bossLessonsEndpoint(request: Request, url: URL): Promise<Response> {
+  if (!(await authorized(request))) return Response.json({ error: "Unauthorized" }, { status: 401 });
+  const basePath = "/api/boss/lessons";
+
+  if (url.pathname === `${basePath}/prompt`) {
+    if (request.method !== "GET") return Response.json({ error: "Method not allowed" }, { status: 405 });
+    const agent = url.searchParams.get("agent") ?? "";
+    if (!AGENT_ROSTER.some((entry) => entry.agent_name === agent)) {
+      return Response.json({ error: "Choose a listed pipeline agent." }, { status: 400 });
+    }
+    const lessons = (await listBossLessons())
+      .filter((lesson) => lesson.enabled && (lesson.target === "all" || lesson.target === agent))
+      .reverse();
+    const globalRules = lessons.filter((lesson) => lesson.target === "all");
+    const agentRules = lessons.filter((lesson) => lesson.target === agent);
+    const sections = [
+      globalRules.length ? `GLOBAL RULES:\n${globalRules.map((lesson) => `- ${lesson.message}`).join("\n")}` : "",
+      agentRules.length ? `RULES FOR ${agent}:\n${agentRules.map((lesson) => `- ${lesson.message}`).join("\n")}` : "",
+    ].filter(Boolean);
+    return new Response(sections.join("\n\n"), {
+      headers: { "Cache-Control": "no-store", "Content-Type": "text/plain; charset=utf-8" },
+    });
+  }
+
+  if (url.pathname === basePath) {
+    if (request.method === "GET") {
+      return Response.json({ lessons: await listBossLessons() }, { headers: { "Cache-Control": "no-store" } });
+    }
+    if (request.method !== "POST") return Response.json({ error: "Method not allowed" }, { status: 405 });
+
+    let data: unknown;
+    try {
+      data = await request.json();
+    } catch {
+      return Response.json({ error: "Expected a JSON lesson" }, { status: 400 });
+    }
+    if (!data || typeof data !== "object" || Array.isArray(data)) {
+      return Response.json({ error: "Expected a JSON lesson" }, { status: 400 });
+    }
+    const input = data as Record<string, unknown>;
+    const target = typeof input.target === "string" ? input.target : "";
+    const message = typeof input.message === "string" ? input.message.trim() : "";
+    if (!validBossLessonTarget(target)) {
+      return Response.json({ error: "Choose a listed pipeline agent or all." }, { status: 400 });
+    }
+    if (!message || message.length > MAX_BOSS_LESSON_MESSAGE) {
+      return Response.json({ error: `Instruction must contain 1-${MAX_BOSS_LESSON_MESSAGE} characters.` }, { status: 400 });
+    }
+
+    const lesson: BossLesson = {
+      id: crypto.randomUUID(),
+      target,
+      message,
+      timestamp: new Date().toISOString(),
+      enabled: true,
+    };
+    await env.STATE.put(`${BOSS_LESSON_PREFIX}${lesson.id}`, JSON.stringify(lesson));
+    return Response.json({ lesson }, { status: 201, headers: { "Cache-Control": "no-store" } });
+  }
+
+  const match = url.pathname.match(/^\/api\/boss\/lessons\/([0-9a-f-]{36})$/i);
+  if (!match) return Response.json({ error: "Not found" }, { status: 404 });
+  const key = `${BOSS_LESSON_PREFIX}${match[1]}`;
+  if (request.method === "DELETE") {
+    const lesson = await env.STATE.get<unknown>(key, "json");
+    if (!isBossLesson(lesson)) return Response.json({ error: "Lesson not found" }, { status: 404 });
+    await env.STATE.delete(key);
+    return Response.json({ deleted: true, id: lesson.id }, { headers: { "Cache-Control": "no-store" } });
+  }
+  if (request.method === "PATCH") {
+    let data: unknown;
+    try {
+      data = await request.json();
+    } catch {
+      return Response.json({ error: "Expected a JSON lesson update" }, { status: 400 });
+    }
+    if (!data || typeof data !== "object" || Array.isArray(data) || typeof (data as Record<string, unknown>).enabled !== "boolean") {
+      return Response.json({ error: "enabled must be a boolean" }, { status: 400 });
+    }
+    const lesson = await env.STATE.get<unknown>(key, "json");
+    if (!isBossLesson(lesson)) return Response.json({ error: "Lesson not found" }, { status: 404 });
+    const updated = { ...lesson, enabled: (data as Record<string, boolean>).enabled };
+    await env.STATE.put(key, JSON.stringify(updated));
+    return Response.json({ lesson: updated }, { headers: { "Cache-Control": "no-store" } });
+  }
+  return Response.json({ error: "Method not allowed" }, { status: 405 });
 }
 
 function agentLogKey(timestamp: string, id: string): string {
@@ -712,6 +842,9 @@ export default {
         console.error(JSON.stringify({ event: "james_status_failed", error: error instanceof Error ? error.message : String(error) }));
         return Response.json({ error: "Could not load James Office status." }, { status: 502 });
       }
+    }
+    if (url.pathname === "/api/boss/lessons" || url.pathname.startsWith("/api/boss/lessons/")) {
+      return bossLessonsEndpoint(request, url);
     }
     if (url.pathname.startsWith("/api/relay")) return relayEndpoint(request, url);
     if (url.pathname === "/api/status") {
