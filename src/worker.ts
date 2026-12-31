@@ -65,6 +65,10 @@ function githubActionsToken(): string {
   return env.GITHUB_ACTIONS_TOKEN ?? "";
 }
 
+function jamesGithubToken(): string {
+  return env.JAMES_OFFICE_GITHUB_TOKEN ?? "";
+}
+
 function dateOnly(date: Date): string {
   return date.toISOString().slice(0, 10);
 }
@@ -118,6 +122,12 @@ async function authorized(request: Request): Promise<boolean> {
   const header = request.headers.get("Authorization") ?? "";
   const provided = header.startsWith("Bearer ") ? header.slice(7) : "";
   return Boolean(provided && env.DASHBOARD_TOKEN && (await sameSecret(provided, env.DASHBOARD_TOKEN)));
+}
+
+async function jamesAuthorized(request: Request): Promise<boolean> {
+  const header = request.headers.get("Authorization") ?? "";
+  const provided = header.startsWith("Bearer ") ? header.slice(7) : "";
+  return Boolean(provided && env.JAMES_DASHBOARD_TOKEN && (await sameSecret(provided, env.JAMES_DASHBOARD_TOKEN)));
 }
 
 async function reportAuthorized(request: Request): Promise<boolean> {
@@ -187,8 +197,8 @@ async function saveAgentReport(request: Request): Promise<Response> {
   return Response.json({ accepted: true, id: log.id }, { status: 202, headers: { "Cache-Control": "no-store" } });
 }
 
-async function dashboardAgentStatus(): Promise<Response> {
-  const roster = await Promise.all([...AGENT_ROSTER, { agent_name: "James", stage: "utility" }].map(async (agent) => {
+async function dashboardAgentStatus(includeStartNow = true): Promise<Response> {
+  const roster = await Promise.all(AGENT_ROSTER.map(async (agent) => {
     const latest = await env.STATE.get<AgentLog>(`agent-latest:${encodeURIComponent(agent.agent_name)}`, "json");
     const staleRunning = latest?.status === "running" && Date.now() - Date.parse(latest.timestamp) > 24 * 60 * 60 * 1000;
     return { ...agent, status: staleRunning ? "idle" : latest?.status ?? "idle", current_topic: latest?.current_topic ?? "", timestamp: latest?.timestamp ?? null, message: latest?.message ?? "", retry_passed: latest?.retry_passed ?? false };
@@ -210,14 +220,14 @@ async function dashboardAgentStatus(): Promise<Response> {
     run_history: logs.slice(0, 50),
     relay_state: relayState,
     relay_control: relayControl,
-    start_now_configured: Boolean(githubActionsToken()),
+    start_now_configured: includeStartNow && Boolean(githubActionsToken()),
   }, { headers: { "Cache-Control": "private, max-age=20" } });
 }
 
 async function jamesOfficeStatus(): Promise<Response> {
-  const token = githubActionsToken();
+  const token = jamesGithubToken();
   if (!token) {
-    return Response.json({ error: "James Office needs the GITHUB_ACTIONS_TOKEN Worker secret." }, { status: 503 });
+    return Response.json({ error: "James Office needs its read-only JAMES_OFFICE_GITHUB_TOKEN Worker secret." }, { status: 503 });
   }
   const response = await fetch("https://api.github.com/repos/Turnjoy/youtubeautomation/actions/runs?per_page=20", {
     headers: {
@@ -266,8 +276,29 @@ async function jamesOfficeStatus(): Promise<Response> {
     created_at: run.created_at,
     updated_at: run.updated_at,
   }));
+  const healthResponse = await dashboardAgentStatus(false);
+  const health = await healthResponse.json() as {
+    current_active_topic: string | null;
+    agent_roster: unknown[];
+    recent_failures: unknown[];
+    run_history: unknown[];
+    relay_state: Record<string, unknown> | null;
+  };
+  const latestSupervisorRun = runs.find((run) => run.name === "James Senior Tech Engineer");
   return Response.json({
     supervisor: { name: "James", role: "Senior Tech Engineer" },
+    supervisor_status: latestSupervisorRun?.status === "in_progress"
+      ? "running"
+      : latestSupervisorRun?.conclusion === "success"
+        ? "passed"
+        : latestSupervisorRun?.conclusion === "failure"
+          ? "failed"
+          : "idle",
+    current_active_topic: health.current_active_topic,
+    agent_roster: health.agent_roster,
+    recent_failures: health.recent_failures,
+    run_history: health.run_history,
+    relay_state: health.relay_state,
     runs,
     updated_at: new Date().toISOString(),
   }, { headers: { "Cache-Control": "private, max-age=15" } });
@@ -674,7 +705,7 @@ export default {
       }
     }
     if (url.pathname === "/api/james/status" && request.method === "GET") {
-      if (!(await authorized(request))) return Response.json({ error: "Unauthorized" }, { status: 401 });
+      if (!(await jamesAuthorized(request))) return Response.json({ error: "Unauthorized" }, { status: 401 });
       try {
         return await jamesOfficeStatus();
       } catch (error) {

@@ -42,6 +42,8 @@
     .run a { display:inline-block; margin-top:8px; padding:5px 8px; font-size:.8rem; }
     .empty { color:var(--muted); padding:12px; border:1px dashed var(--line); border-radius:5px; }
     .detail { white-space:pre-wrap; overflow-wrap:anywhere; font:.82rem/1.5 ui-monospace,Consolas,monospace; color:#f3c1b9; }
+    .auth { display:flex; gap:9px; flex-wrap:wrap; margin:18px 0; }
+    .auth input { min-width:min(360px,100%); padding:10px; border:1px solid var(--line); border-radius:5px; background:#17130f; color:var(--ink); font:inherit; }
     @media (max-width:680px) { main { padding-top:30px; } .cards { grid-template-columns:1fr; } }
   </style>
 </head>
@@ -59,6 +61,11 @@
         <button id="refresh" type="button">Refresh</button>
       </div>
     </header>
+    <form class="auth" id="james-auth">
+      <input id="james-token" type="password" autocomplete="current-password" aria-label="James Office token" placeholder="James Office token">
+      <button type="submit">Connect to James Office</button>
+      <button id="disconnect" type="button">Disconnect</button>
+    </form>
     <p id="status" class="status-line" role="status" aria-live="polite">Loading engineering status…</p>
     <section class="cards" id="summary" aria-label="Engineering summary"></section>
     <section class="section">
@@ -75,9 +82,12 @@
     </section>
   </main>
   <script>
-    const token = sessionStorage.getItem("awakening-dashboard-token") || "";
+    let token = sessionStorage.getItem("awakening-james-token") || "";
     const statusLine = document.querySelector("#status");
     const refreshButton = document.querySelector("#refresh");
+    const authForm = document.querySelector("#james-auth");
+    const tokenInput = document.querySelector("#james-token");
+    const disconnectButton = document.querySelector("#disconnect");
     const summary = document.querySelector("#summary");
     const roles = document.querySelector("#roles");
     const runs = document.querySelector("#runs");
@@ -99,20 +109,21 @@
       const response = await fetch(path, { headers: { Authorization: `Bearer ${token}` } });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) {
-        if (response.status === 401) sessionStorage.removeItem("awakening-dashboard-token");
+        if (response.status === 401) {
+          sessionStorage.removeItem("awakening-james-token");
+          token = "";
+        }
         throw new Error(`${path} failed (HTTP ${response.status}): ${data.error || response.statusText}`);
       }
       return data;
     }
 
-    function renderSummary(james, health, relay) {
-      const jamesAgent = (health.agent_roster || []).find((agent) => agent.agent_name === "James");
-      const failed = (health.recent_failures || []).length;
+    function renderSummary(james) {
       const lastRun = james.runs?.[0];
       const items = [
-        ["Supervisor", jamesAgent?.status || "idle", jamesAgent?.message || "Waiting for a supervisor report"],
+        ["Supervisor", james.supervisor_status || "idle", "Independent GitHub Actions supervisor"],
         ["Latest workflow", lastRun ? `${lastRun.name} · ${lastRun.conclusion || lastRun.status}` : "No runs found", lastRun ? `Run #${lastRun.run_number} · attempt ${lastRun.attempt}` : "GitHub Actions history"],
-        ["Relay checkpoint", relay?.failed_role || "No failed role", relay?.last_error || `${failed} recent reported failure(s)`],
+        ["Relay checkpoint", james.relay_state?.failed_role || "No failed role", james.relay_state?.last_error || `${(james.recent_failures || []).length} recent reported failure(s)`],
       ];
       summary.replaceChildren(...items.map(([label, value, note]) => {
         const card = element("article", "card");
@@ -182,16 +193,16 @@
 
     async function load() {
       if (!token) {
-        statusLine.textContent = "Dashboard token missing. Connect in Boss Office first.";
+        statusLine.textContent = "Enter the separate James Office token to connect.";
         return;
       }
       refreshButton.disabled = true;
       try {
-        const [james, health] = await Promise.all([getJson("/api/james/status"), getJson("/api/dashboard-status")]);
-        renderSummary(james, health, health.relay_state);
-        renderRoles(health.agent_roster || []);
+        const james = await getJson("/api/james/status");
+        renderSummary(james);
+        renderRoles(james.agent_roster || []);
         renderRuns(james.runs || []);
-        renderFailures(health.recent_failures || [], health.relay_state);
+        renderFailures(james.recent_failures || [], james.relay_state);
         statusLine.textContent = `Updated ${date(james.updated_at)}. Refreshing every 30 seconds.`;
       } catch (error) {
         statusLine.textContent = error instanceof Error ? error.message : String(error);
@@ -200,12 +211,23 @@
       }
     }
 
+    authForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      token = tokenInput.value.trim();
+      if (!token) return;
+      sessionStorage.setItem("awakening-james-token", token);
+      load();
+    });
+    disconnectButton.addEventListener("click", () => {
+      token = "";
+      tokenInput.value = "";
+      sessionStorage.removeItem("awakening-james-token");
+      statusLine.textContent = "Disconnected from James Office.";
+    });
     refreshButton.addEventListener("click", load);
     if (token) {
       load();
       window.setInterval(load, 30000);
-    } else {
-      window.location.replace("/#boss-office");
     }
   </script>
 </body>
