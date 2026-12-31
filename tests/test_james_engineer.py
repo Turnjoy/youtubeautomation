@@ -10,6 +10,7 @@ class JamesEngineerTest(unittest.TestCase):
         messages = (
             "GitHub Secret YOUTUBE_CLIENT_SECRET_JSON is required",
             "CLOUDFLARE_API_TOKEN is required",
+            "Set the CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID repository secrets to enable production deployment.",
             "Gemini free-tier fallback chain exhausted: RESOURCE_EXHAUSTED",
             "invalid_grant",
         )

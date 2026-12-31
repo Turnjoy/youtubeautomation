@@ -131,6 +131,7 @@ def _is_configuration_failure(logs: str) -> bool:
         "GitHub Secret YOUTUBE_TOKEN_JSON is required",
         "CLOUDFLARE_API_TOKEN is required",
         "CLOUDFLARE_ACCOUNT_ID is required",
+        "Set the CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID repository secrets",
         "Worker rejected REPORT_API_SECRET",
         "Set the GitHub secret to match the Worker secret",
         "Gemini free-tier fallback chain exhausted",
