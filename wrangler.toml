@@ -1,0 +1,28 @@
+name = "awakening-youtube-monitor"
+main = "src/worker.ts"
+compatibility_date = "2026-12-29"
+workers_dev = true
+keep_vars = true
+
+[[kv_namespaces]]
+binding = "STATE"
+id = "653ec7dbaa3d4e3ab370777385022cc9"
+
+[assets]
+directory = "./.cloudflare/output/v1/workers/default/assets"
+binding = "ASSETS"
+run_worker_first = ["/api/*"]
+
+[triggers]
+crons = ["0 22 * * *"]
+
+[observability]
+enabled = true
+
+[observability.logs]
+enabled = true
+head_sampling_rate = 1.0
+
+[observability.traces]
+enabled = true
+head_sampling_rate = 0.1
