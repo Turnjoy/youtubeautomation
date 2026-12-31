@@ -55,7 +55,7 @@ def save_state(state: dict[str, Any]) -> None:
 
 def start_topic(state: dict[str, Any], topic: str, workflow: str = "youtube") -> None:
     if state.get("active_topic") != topic or state.get("workflow") != workflow:
-        state.update({"active_topic": topic, "workflow": workflow, "current_role": "", "completed_roles": [], "failed_role": "", "last_error": "", "package_status": "running"})
+        state.update({"active_topic": topic, "workflow": workflow, "current_role": "", "completed_roles": [], "fallback_roles": [], "failed_role": "", "last_error": "", "package_status": "running"})
     current_week = datetime.now().strftime("%G-W%V")
     if state.get("week_key") != current_week:
         state["week_key"] = current_week
@@ -78,6 +78,7 @@ def _apply_remote(state: dict[str, Any], remote: dict[str, Any] | None) -> None:
         role = str(remote.get("role", ""))
         if role:
             state["completed_roles"] = [item for item in state["completed_roles"] if item != role]
+            state["fallback_roles"] = [item for item in state.get("fallback_roles", []) if item != role]
             if role in {"Voice Producer", "Visual Producer"}:
                 state["completed_roles"] = [item for item in state["completed_roles"] if item != "Video Assembler"]
                 state["requested_role"] = role

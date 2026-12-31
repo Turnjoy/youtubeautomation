@@ -2,8 +2,10 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import run
+from pipeline.relay_state import RelayRoleFailed
 
 
 class ArtifactRoleCacheTest(unittest.TestCase):
@@ -42,6 +44,46 @@ class ArtifactRoleCacheTest(unittest.TestCase):
             )
 
             self.assertEqual(result, "Cached critique")
+
+    def test_failed_agent_passes_fallback_artifact_to_next_agent(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "edited.json"
+            state = {"completed_roles": []}
+
+            with (
+                patch("pipeline.relay_state.run_role", side_effect=RelayRoleFailed("editor unavailable")),
+                patch("pipeline.relay_state.save_state"),
+                patch("pipeline.reporter.report_status"),
+            ):
+                result = run._artifact_role(
+                    state,
+                    "Script Editor",
+                    "youtube",
+                    "test topic",
+                    path,
+                    lambda draft: {"unreachable": draft},
+                    json.loads,
+                    {"title": "Existing draft"},
+                    fallback=lambda: {"title": "Existing draft"},
+                )
+
+            self.assertEqual(result, {"title": "Existing draft"})
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8")), result)
+            self.assertIn("Script Editor", state["completed_roles"])
+            self.assertIn("Script Editor", state["fallback_roles"])
+
+    def test_final_package_fallback_requires_local_validation(self):
+        package = {
+            "acts": [{"narration": "We believe in God, follow conscience, and free the mind."}],
+            "book_chapter_md": "God, conscience, and we are here to free the mind.",
+        }
+
+        self.assertIs(run.validate_final_package(package, "1a"), package)
+        with self.assertRaisesRegex(RuntimeError, "required opening phrases missing"):
+            run.validate_final_package(
+                {"acts": [{"narration": "A story without the required opening."}], "book_chapter_md": ""},
+                "1a",
+            )
 
 
 if __name__ == "__main__":

@@ -186,10 +186,25 @@ def edit_script(draft, notes, episode):
 
 def final_edit(package, episode):
     result = gemini_json("Perform final verification and light corrections. Return locked JSON only with same schema. Ensure exact required God-first opening, natural spoken rhythm, all five ordered beats for standard episodes, no Awakening for 1a/1b, and no banned AI words. For 1B retain a teaser/CTA for next_chapter_title.\n" + json.dumps(package, ensure_ascii=False), max_tokens=10000)
-    narration = " ".join(a.get("narration", "") for a in result.get("acts", []))
+    return validate_final_package(result, episode)
+
+
+def validate_final_package(result, episode):
+    if not isinstance(result, dict):
+        raise RuntimeError("Final verification failed: script package must be a JSON object")
+    if not isinstance(result.get("acts"), list) or not result["acts"]:
+        raise RuntimeError("Final verification failed: script package has no acts")
+    if any(not isinstance(act, dict) for act in result["acts"]):
+        raise RuntimeError("Final verification failed: script package contains an invalid act")
+    if any(not isinstance(act.get("narration"), str) for act in result["acts"]):
+        raise RuntimeError("Final verification failed: an act is missing narration")
+    narration = " ".join(str(a.get("narration", "")) for a in result["acts"])
     if not all(x in narration[:900].casefold() for x in ("god", "conscience", "free the mind")):
         raise RuntimeError("Final verification failed: required opening phrases missing")
-    chapter_opening = result.get("book_chapter_md", "").casefold()[:1200]
+    chapter = result.get("book_chapter_md")
+    if not isinstance(chapter, str):
+        raise RuntimeError("Final verification failed: book chapter must be text")
+    chapter_opening = chapter.casefold()[:1200]
     if not all(x in chapter_opening for x in ("god", "conscience", "free the mind")):
         raise RuntimeError("Final verification failed: book chapter is missing its required opening")
     if episode not in ("1a", "1b"):
@@ -350,13 +365,15 @@ def produce_media(package, slug, topic):
     return final
 
 
-def _artifact_role(state, role, stage, topic, path, operation, decode, *args, **kwargs):
-    from pipeline.relay_state import run_role
+def _artifact_role(state, role, stage, topic, path, operation, decode, *args, fallback=None, **kwargs):
+    from pipeline.relay_state import RelayRoleFailed, run_role, save_state
+    from pipeline.reporter import report_status
     path = Path(path)
     if role in state["completed_roles"] and path.is_file():
         return _decode_artifact(path, decode)
     if role in state["completed_roles"]:
         state["completed_roles"].remove(role)
+
     def build_and_save():
         value = operation(*args, **kwargs)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -365,7 +382,29 @@ def _artifact_role(state, role, stage, topic, path, operation, decode, *args, **
         else:
             path.write_text(str(value), encoding="utf-8")
         return value
-    return run_role(state, role, stage, topic, build_and_save)
+
+    try:
+        return run_role(state, role, stage, topic, build_and_save)
+    except RelayRoleFailed:
+        if fallback is None:
+            raise
+        value = fallback()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if decode is json.loads:
+            path.write_text(json.dumps(value, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        else:
+            path.write_text(str(value), encoding="utf-8")
+        state["completed_roles"].append(role)
+        state.setdefault("fallback_roles", [])
+        if role not in state["fallback_roles"]:
+            state["fallback_roles"].append(role)
+        state["current_role"] = ""
+        state["failed_role"] = ""
+        state["last_error"] = ""
+        save_state(state)
+        report_status(role, stage, topic, "passed", "Used previous-stage fallback output")
+        print(f"{role} unavailable; passed its previous valid input to the next role.")
+        return value
 
 
 def _read_text(path):
@@ -394,7 +433,7 @@ def _consume_topic(topic):
 
 
 def _process_episode(args, state, topic):
-    from pipeline.relay_state import run_role, save_state, start_topic
+    from pipeline.relay_state import RelayRoleFailed, run_role, save_state, start_topic
     from pipeline.reporter import report_status
     episode = args.episode.lower()
     start_topic(state, topic, "youtube")
@@ -419,18 +458,27 @@ def _process_episode(args, state, topic):
     next_title = history.get("next_chapter_title", "The Next Chapter")
     draft = _artifact_role(state, "Documentary Scriptwriter", "youtube", topic, logdir / "draft.json",
                            build_script, json.loads, episode, topic, title, next_title)
-    notes = _artifact_role(state, "Script Critic", "youtube", topic, logdir / "critique.txt", critique, _read_text, draft)
+    notes = _artifact_role(
+        state, "Script Critic", "youtube", topic, logdir / "critique.txt",
+        critique, _read_text, draft,
+        fallback=lambda: "Critique unavailable; preserve the complete draft and continue.",
+    )
     edited = _artifact_role(state, "Script Editor", "youtube", topic, logdir / "edited.json",
-                            edit_script, json.loads, draft, notes, episode)
+                            edit_script, json.loads, draft, notes, episode,
+                            fallback=lambda: draft)
     final = _artifact_role(state, "Final Script Reviewer", "youtube", topic, logdir / "final.json",
-                           final_edit, json.loads, edited, episode)
+                           final_edit, json.loads, edited, episode,
+                           fallback=lambda: validate_final_package(edited, episode))
     chapter_dir = ROOT / "book_chapters" / ("00_origin" if episode in ("1a", "1b") else "01_episodes")
     chapter_path = chapter_dir / f"{slug}.md"
     if "Book Chapter Writer" not in state["completed_roles"]:
         def write_chapter():
             chapter_dir.mkdir(parents=True, exist_ok=True)
             chapter_path.write_text(f"# {title}\n\n" + final.get("book_chapter_md", "") + "\n", encoding="utf-8")
-        run_role(state, "Book Chapter Writer", "book", topic, write_chapter)
+        try:
+            run_role(state, "Book Chapter Writer", "book", topic, write_chapter)
+        except RelayRoleFailed:
+            print("Book Chapter Writer failed; continuing with the independent video and upload path.")
     video_path = ROOT / "output" / f"{slug}.mp4"
     if "Video Assembler" in state["completed_roles"] and video_path.is_file():
         video = video_path
@@ -444,6 +492,8 @@ def _process_episode(args, state, topic):
                 "video": str(video.relative_to(ROOT)), "generated_at": datetime.now(timezone.utc).isoformat()}
         history.setdefault("episodes", []).append(item)
     if args.upload:
+        if not video.is_file() or video.stat().st_size == 0:
+            raise RuntimeError("YouTube upload blocked: assembled video is missing or empty")
         if "YouTube Uploader" not in state["completed_roles"] or not item.get("youtube_id"):
             from pipeline.upload_youtube import upload
             def upload_and_save():
