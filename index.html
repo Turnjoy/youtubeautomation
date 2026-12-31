@@ -102,6 +102,7 @@
         <div><div class="eyebrow">Owner controls</div><h2>Boss Office</h2><p>Manage the team, start a run, and review each role. Status refreshes every 30 seconds.</p></div>
         <div class="token-row"><input id="token" type="password" autocomplete="current-password" placeholder="Dashboard token" aria-label="Dashboard token"><button id="load">View agent reports</button></div>
       </div>
+      <p class="relay-info"><a class="button secondary" href="/james-office.html">Open James Office · Senior Tech Engineer</a></p>
       <div class="active-topic" aria-live="polite"><strong>Current Active Topic</strong><span id="active-topic">Waiting for a local run</span></div>
       <p class="office-status" id="office-status" role="status">Enter the dashboard token below to load local agent reports.</p>
       <div class="boss-setup" id="boss-setup" hidden></div>
@@ -228,11 +229,15 @@
           card.append(node("span", "agent-name", agent.agent_name));
           card.append(node("span", "agent-meta", `${agent.stage} · ${agent.current_topic || "No current topic"}`));
           card.append(node("span", "agent-status", agent.status));
-          const start = node("button", "agent-start", "Start this role now");
-          start.type = "button";
-          start.disabled = !data.start_now_configured;
-          start.addEventListener("click", () => startAgent(agent.agent_name));
-          card.append(start);
+          if (agent.agent_name === "James") {
+            card.append(node("span", "agent-meta", "Supervises completed GitHub Actions and Worker deployment runs."));
+          } else {
+            const start = node("button", "agent-start", "Start this role now");
+            start.type = "button";
+            start.disabled = !data.start_now_configured;
+            start.addEventListener("click", () => startAgent(agent.agent_name));
+            card.append(start);
+          }
           agentGrid.append(card);
         }
         failureList.replaceChildren();

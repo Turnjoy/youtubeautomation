@@ -188,7 +188,7 @@ async function saveAgentReport(request: Request): Promise<Response> {
 }
 
 async function dashboardAgentStatus(): Promise<Response> {
-  const roster = await Promise.all(AGENT_ROSTER.map(async (agent) => {
+  const roster = await Promise.all([...AGENT_ROSTER, { agent_name: "James", stage: "utility" }].map(async (agent) => {
     const latest = await env.STATE.get<AgentLog>(`agent-latest:${encodeURIComponent(agent.agent_name)}`, "json");
     const staleRunning = latest?.status === "running" && Date.now() - Date.parse(latest.timestamp) > 24 * 60 * 60 * 1000;
     return { ...agent, status: staleRunning ? "idle" : latest?.status ?? "idle", current_topic: latest?.current_topic ?? "", timestamp: latest?.timestamp ?? null, message: latest?.message ?? "", retry_passed: latest?.retry_passed ?? false };
@@ -212,6 +212,65 @@ async function dashboardAgentStatus(): Promise<Response> {
     relay_control: relayControl,
     start_now_configured: Boolean(githubActionsToken()),
   }, { headers: { "Cache-Control": "private, max-age=20" } });
+}
+
+async function jamesOfficeStatus(): Promise<Response> {
+  const token = githubActionsToken();
+  if (!token) {
+    return Response.json({ error: "James Office needs the GITHUB_ACTIONS_TOKEN Worker secret." }, { status: 503 });
+  }
+  const response = await fetch("https://api.github.com/repos/Turnjoy/youtubeautomation/actions/runs?per_page=20", {
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: "application/vnd.github+json",
+      "X-GitHub-Api-Version": "2022-11-28",
+      "User-Agent": "Awakening-James-Office",
+    },
+  });
+  if (!response.ok) {
+    const detail = (await response.text()).slice(0, 1000);
+    return Response.json({
+      error: `Could not read GitHub Actions history (HTTP ${response.status}).`,
+      github_error: detail || response.statusText,
+    }, { status: 502 });
+  }
+  const data = await response.json() as {
+    workflow_runs?: Array<{
+      id: number;
+      name: string;
+      display_title: string;
+      event: string;
+      status: string;
+      conclusion: string | null;
+      run_attempt: number;
+      run_number: number;
+      head_branch: string;
+      head_sha: string;
+      html_url: string;
+      created_at: string;
+      updated_at: string;
+    }>;
+  };
+  const runs = (data.workflow_runs ?? []).map((run) => ({
+    id: run.id,
+    name: run.name,
+    title: run.display_title,
+    event: run.event,
+    status: run.status,
+    conclusion: run.conclusion,
+    attempt: run.run_attempt,
+    run_number: run.run_number,
+    branch: run.head_branch,
+    commit: run.head_sha.slice(0, 8),
+    url: run.html_url,
+    created_at: run.created_at,
+    updated_at: run.updated_at,
+  }));
+  return Response.json({
+    supervisor: { name: "James", role: "Senior Tech Engineer" },
+    runs,
+    updated_at: new Date().toISOString(),
+  }, { headers: { "Cache-Control": "private, max-age=15" } });
 }
 
 async function relayEndpoint(request: Request, url: URL): Promise<Response> {
@@ -612,6 +671,15 @@ export default {
       } catch (error) {
         console.error(JSON.stringify({ event: "agent_dashboard_failed", error: error instanceof Error ? error.message : String(error) }));
         return Response.json({ error: "Could not load agent status" }, { status: 502 });
+      }
+    }
+    if (url.pathname === "/api/james/status" && request.method === "GET") {
+      if (!(await authorized(request))) return Response.json({ error: "Unauthorized" }, { status: 401 });
+      try {
+        return await jamesOfficeStatus();
+      } catch (error) {
+        console.error(JSON.stringify({ event: "james_status_failed", error: error instanceof Error ? error.message : String(error) }));
+        return Response.json({ error: "Could not load James Office status." }, { status: 502 });
       }
     }
     if (url.pathname.startsWith("/api/relay")) return relayEndpoint(request, url);

@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#17130f">
+  <meta name="description" content="Private engineering and deployment monitor for Awakening Studio.">
+  <title>James Office · Awakening Studio</title>
+  <style>
+    :root { color-scheme:dark; --bg:#17130f; --panel:#211b15; --ink:#f4eee5; --muted:#b9aa96; --amber:#e2a84f; --line:#453626; --green:#62b77b; --red:#e46e62; }
+    * { box-sizing:border-box; }
+    body { margin:0; background:radial-gradient(ellipse at 80% 0%,#392816 0,transparent 42%),var(--bg); color:var(--ink); font:16px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif; }
+    main { width:min(1120px,calc(100% - 40px)); margin:0 auto; padding:48px 0; }
+    h1,h2 { font-family:Georgia,"Times New Roman",serif; line-height:1.2; }
+    h1 { margin:8px 0; font-size:clamp(2.2rem,6vw,4rem); font-weight:500; }
+    h2 { margin:0; font-size:1.35rem; font-weight:500; }
+    p { color:var(--muted); margin:8px 0; }
+    .eyebrow { color:var(--amber); text-transform:uppercase; letter-spacing:.18em; font-size:.78rem; font-weight:700; }
+    .head { display:flex; align-items:flex-start; justify-content:space-between; gap:18px; flex-wrap:wrap; margin-bottom:18px; }
+    .actions { display:flex; gap:9px; flex-wrap:wrap; }
+    a,button { border-radius:5px; padding:9px 13px; font:inherit; font-weight:700; }
+    a { color:var(--ink); border:1px solid var(--line); text-decoration:none; }
+    button { border:0; background:var(--amber); color:#17130f; cursor:pointer; }
+    button:disabled { opacity:.6; cursor:wait; }
+    .status-line { min-height:1.6em; margin:0 0 16px; }
+    .cards { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; margin:16px 0; }
+    .card,.panel { background:color-mix(in srgb,var(--panel) 90%,transparent); border:1px solid var(--line); border-radius:7px; padding:16px; min-width:0; }
+    .card strong { display:block; font-size:1.2rem; }
+    .card span,.meta { color:var(--muted); font-size:.84rem; }
+    .ok { color:var(--green); }
+    .bad { color:var(--red); }
+    .amber { color:#f4d39e; }
+    .section { margin-top:22px; }
+    .section-head { display:flex; justify-content:space-between; align-items:baseline; gap:12px; flex-wrap:wrap; margin-bottom:10px; }
+    .run-list,.role-list,.failure-list { display:grid; gap:10px; }
+    .run,.role,.failure { padding:13px 15px; border:1px solid var(--line); border-left:4px solid #786b5c; border-radius:6px; background:#17130f; overflow-wrap:anywhere; }
+    .run.success,.role.passed { border-left-color:var(--green); }
+    .run.failure,.role.failed,.failure { border-left-color:var(--red); }
+    .run.in_progress,.role.running { border-left-color:var(--amber); }
+    .run-top,.role-top { display:flex; justify-content:space-between; align-items:flex-start; gap:10px; flex-wrap:wrap; }
+    .pill { font-size:.75rem; font-weight:700; text-transform:uppercase; letter-spacing:.05em; }
+    .run a { display:inline-block; margin-top:8px; padding:5px 8px; font-size:.8rem; }
+    .empty { color:var(--muted); padding:12px; border:1px dashed var(--line); border-radius:5px; }
+    .detail { white-space:pre-wrap; overflow-wrap:anywhere; font:.82rem/1.5 ui-monospace,Consolas,monospace; color:#f3c1b9; }
+    @media (max-width:680px) { main { padding-top:30px; } .cards { grid-template-columns:1fr; } }
+  </style>
+</head>
+<body>
+  <main>
+    <header class="head">
+      <div>
+        <div class="eyebrow">Awakening · Engineering</div>
+        <h1>James Office</h1>
+        <p>James · Senior Tech Engineer · role health, failure reports, GitHub runs, and deployments.</p>
+      </div>
+      <div class="actions">
+        <a href="/#boss-office">Boss Office</a>
+        <a href="/agent-reports.html">Agent Reports</a>
+        <button id="refresh" type="button">Refresh</button>
+      </div>
+    </header>
+    <p id="status" class="status-line" role="status" aria-live="polite">Loading engineering status…</p>
+    <section class="cards" id="summary" aria-label="Engineering summary"></section>
+    <section class="section">
+      <div class="section-head"><h2>Pipeline roles</h2><span class="meta">Live role reports from the Worker</span></div>
+      <div class="role-list" id="roles"></div>
+    </section>
+    <section class="section">
+      <div class="section-head"><h2>Recent GitHub Actions &amp; deployments</h2><span class="meta">Latest 20 repository runs</span></div>
+      <div class="run-list" id="runs"></div>
+    </section>
+    <section class="section">
+      <div class="section-head"><h2>Recent failures</h2><span class="meta">Failure details reported by pipeline roles</span></div>
+      <div class="failure-list" id="failures"></div>
+    </section>
+  </main>
+  <script>
+    const token = sessionStorage.getItem("awakening-dashboard-token") || "";
+    const statusLine = document.querySelector("#status");
+    const refreshButton = document.querySelector("#refresh");
+    const summary = document.querySelector("#summary");
+    const roles = document.querySelector("#roles");
+    const runs = document.querySelector("#runs");
+    const failures = document.querySelector("#failures");
+
+    function element(tag, className, value) {
+      const node = document.createElement(tag);
+      if (className) node.className = className;
+      if (value !== undefined && value !== null) node.textContent = value;
+      return node;
+    }
+
+    function date(value) {
+      const parsed = new Date(value);
+      return value && !Number.isNaN(parsed.getTime()) ? parsed.toLocaleString() : "Time unavailable";
+    }
+
+    async function getJson(path) {
+      const response = await fetch(path, { headers: { Authorization: `Bearer ${token}` } });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        if (response.status === 401) sessionStorage.removeItem("awakening-dashboard-token");
+        throw new Error(`${path} failed (HTTP ${response.status}): ${data.error || response.statusText}`);
+      }
+      return data;
+    }
+
+    function renderSummary(james, health, relay) {
+      const jamesAgent = (health.agent_roster || []).find((agent) => agent.agent_name === "James");
+      const failed = (health.recent_failures || []).length;
+      const lastRun = james.runs?.[0];
+      const items = [
+        ["Supervisor", jamesAgent?.status || "idle", jamesAgent?.message || "Waiting for a supervisor report"],
+        ["Latest workflow", lastRun ? `${lastRun.name} · ${lastRun.conclusion || lastRun.status}` : "No runs found", lastRun ? `Run #${lastRun.run_number} · attempt ${lastRun.attempt}` : "GitHub Actions history"],
+        ["Relay checkpoint", relay?.failed_role || "No failed role", relay?.last_error || `${failed} recent reported failure(s)`],
+      ];
+      summary.replaceChildren(...items.map(([label, value, note]) => {
+        const card = element("article", "card");
+        card.append(element("span", "", label), element("strong", "", value), element("span", "", note));
+        return card;
+      }));
+    }
+
+    function renderRoles(roster) {
+      if (!roster.length) {
+        roles.replaceChildren(element("div", "empty", "No role reports yet."));
+        return;
+      }
+      roles.replaceChildren(...roster.map((agent) => {
+        const card = element("article", `role ${agent.status}`);
+        const top = element("div", "role-top");
+        top.append(element("strong", "", agent.agent_name), element("span", "pill", agent.status));
+        card.append(top, element("div", "meta", `${agent.stage} · ${agent.current_topic || "No active topic"} · ${date(agent.timestamp)}`));
+        if (agent.message) card.append(element("p", agent.status === "failed" ? "detail" : "meta", agent.message));
+        return card;
+      }));
+    }
+
+    function renderRuns(items) {
+      if (!items.length) {
+        runs.replaceChildren(element("div", "empty", "No GitHub Actions runs were returned."));
+        return;
+      }
+      runs.replaceChildren(...items.map((run) => {
+        const result = run.conclusion || run.status;
+        const card = element("article", `run ${result}`);
+        const top = element("div", "run-top");
+        top.append(element("strong", "", `${run.name} · ${run.title}`), element("span", "pill", result));
+        card.append(top, element("div", "meta", `Run #${run.run_number} · attempt ${run.attempt} · ${run.event} · ${run.branch} · ${run.commit}`));
+        card.append(element("div", "meta", `Started ${date(run.created_at)} · Updated ${date(run.updated_at)}`));
+        const link = element("a", "", "Open GitHub run");
+        link.href = run.url;
+        link.target = "_blank";
+        link.rel = "noreferrer";
+        card.append(link);
+        return card;
+      }));
+    }
+
+    function renderFailures(items, relay) {
+      const records = [...items];
+      if (relay?.failed_role && relay?.last_error) {
+        records.unshift({
+          agent_name: relay.failed_role,
+          current_topic: relay.active_topic || "",
+          timestamp: relay.updated_at,
+          error_detail: relay.last_error,
+        });
+      }
+      if (!records.length) {
+        failures.replaceChildren(element("div", "empty", "No current or recent role failures reported."));
+        return;
+      }
+      failures.replaceChildren(...records.slice(0, 12).map((failure) => {
+        const card = element("article", "failure");
+        card.append(element("strong", "", `${failure.agent_name} · ${date(failure.timestamp)}`));
+        if (failure.current_topic) card.append(element("div", "meta", `Topic: ${failure.current_topic}`));
+        card.append(element("p", "detail", failure.error_detail || failure.message || "No failure detail was provided."));
+        return card;
+      }));
+    }
+
+    async function load() {
+      if (!token) {
+        statusLine.textContent = "Dashboard token missing. Connect in Boss Office first.";
+        return;
+      }
+      refreshButton.disabled = true;
+      try {
+        const [james, health] = await Promise.all([getJson("/api/james/status"), getJson("/api/dashboard-status")]);
+        renderSummary(james, health, health.relay_state);
+        renderRoles(health.agent_roster || []);
+        renderRuns(james.runs || []);
+        renderFailures(health.recent_failures || [], health.relay_state);
+        statusLine.textContent = `Updated ${date(james.updated_at)}. Refreshing every 30 seconds.`;
+      } catch (error) {
+        statusLine.textContent = error instanceof Error ? error.message : String(error);
+      } finally {
+        refreshButton.disabled = false;
+      }
+    }
+
+    refreshButton.addEventListener("click", load);
+    if (token) {
+      load();
+      window.setInterval(load, 30000);
+    } else {
+      window.location.replace("/#boss-office");
+    }
+  </script>
+</body>
+</html>
