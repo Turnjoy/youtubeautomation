@@ -85,8 +85,8 @@
         <button id="start-all" type="button">Start full team now</button>
         <button id="relay-pause" class="secondary" type="button">Pause relay</button>
         <button id="relay-resume" class="secondary" type="button">Resume relay</button>
-        <select id="retry-role" aria-label="Role to retry"><option value="">Choose a role to retry</option></select>
-        <button id="relay-retry" class="secondary" type="button">Retry role</button>
+        <select id="retry-role" aria-label="Role to retry" disabled><option value="">Connect to load agent roles</option></select>
+        <button id="relay-retry" class="secondary" type="button" disabled>Retry role</button>
         <button id="relay-clear" class="secondary" type="button">Clear failure</button>
         <input id="next-topic" type="text" maxlength="300" placeholder="Next topic override" aria-label="Next topic override">
         <button id="relay-topic" type="button">Set next topic</button>
@@ -265,8 +265,9 @@
       addAgentOptions();
       agentGrid.replaceChildren();
       const retryRole = document.querySelector("#retry-role");
+      const retryButton = document.querySelector("#relay-retry");
       const currentRetry = retryRole.value;
-      retryRole.replaceChildren(new Option("Choose a role to retry", ""));
+      retryRole.replaceChildren(new Option(roster.length ? "Choose a role to retry" : "No agent roles available", ""));
       for (const agent of roster) {
         retryRole.add(new Option(agent.agent_name, agent.agent_name));
         const card = element("article", `agent-card ${agent.status || "idle"}`);
@@ -282,6 +283,7 @@
         card.append(start);
         agentGrid.append(card);
       }
+      retryRole.disabled = roster.length === 0;
       if ([...retryRole.options].some((option) => option.value === currentRetry)) retryRole.value = currentRetry;
       renderHandoffs(data);
 
@@ -293,6 +295,7 @@
         ? ""
         : "Start now requires the existing GITHUB_ACTIONS_TOKEN Worker secret. Other dashboard controls remain available.";
       if (relay?.failed_role && [...retryRole.options].some((option) => option.value === relay.failed_role)) retryRole.value = relay.failed_role;
+      retryButton.disabled = !retryRole.value;
     }
 
     function renderLessons(lessons) {
@@ -449,9 +452,12 @@
     document.querySelector("#relay-pause").addEventListener("click", () => sendControl("pause"));
     document.querySelector("#relay-resume").addEventListener("click", () => sendControl("resume"));
     document.querySelector("#relay-clear").addEventListener("click", () => sendControl("clear_failure"));
+    document.querySelector("#retry-role").addEventListener("change", (event) => {
+      document.querySelector("#relay-retry").disabled = !event.currentTarget.value;
+    });
     document.querySelector("#relay-retry").addEventListener("click", () => {
       const role = document.querySelector("#retry-role").value;
-      if (role) sendControl("retry_role", { role });
+      if (role && roster.some((agent) => agent.agent_name === role)) sendControl("retry_role", { role });
     });
     document.querySelector("#relay-topic").addEventListener("click", () => {
       const topic = document.querySelector("#next-topic").value.trim();
