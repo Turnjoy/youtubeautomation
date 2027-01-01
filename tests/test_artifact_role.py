@@ -9,6 +9,25 @@ from pipeline.relay_state import RelayRoleFailed
 
 
 class ArtifactRoleCacheTest(unittest.TestCase):
+    def test_video_ready_collector_copies_nonempty_video(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            source = Path(tmpdir) / "assembled.mp4"
+            destination = Path(tmpdir) / "output" / "ready-video.mp4"
+            source.write_bytes(b"video bytes")
+
+            result = run._collect_ready_video(source, destination)
+
+            self.assertEqual(result, destination)
+            self.assertEqual(destination.read_bytes(), b"video bytes")
+
+    def test_video_ready_collector_rejects_empty_video(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            source = Path(tmpdir) / "assembled.mp4"
+            source.touch()
+
+            with self.assertRaisesRegex(RuntimeError, "missing or empty"):
+                run._collect_ready_video(source, Path(tmpdir) / "ready-video.mp4")
+
     def test_completed_json_artifact_is_decoded_from_text(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             path = Path(tmpdir) / "draft.json"

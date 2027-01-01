@@ -421,6 +421,16 @@ def _decode_artifact(path, decode):
     return decode(path)
 
 
+def _collect_ready_video(video_path, destination):
+    source = Path(video_path)
+    target = Path(destination)
+    if not source.is_file() or source.stat().st_size == 0:
+        raise RuntimeError("The assembled video is missing or empty.")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(source, target)
+    return target
+
+
 def _consume_topic(topic):
     path = ROOT / "topics.txt"
     lines = path.read_text(encoding="utf-8").splitlines()
@@ -483,12 +493,18 @@ def _process_episode(args, state, topic):
         except RelayRoleFailed:
             print("Book Chapter Writer failed; continuing with the independent video and upload path.")
     video_path = ROOT / "output" / f"{slug}.mp4"
+    if requested_role == "Video Assembler":
+        video_path.unlink(missing_ok=True)
     if "Video Assembler" in state["completed_roles"] and video_path.is_file():
         video = video_path
     else:
         if "Video Assembler" in state["completed_roles"]:
             state["completed_roles"].remove("Video Assembler")
         video = run_role(state, "Video Assembler", "youtube", topic, produce_media, final, slug, topic)
+    ready_video = ROOT / "output" / "ready-video.mp4"
+    if "Video Ready Collector" in state["completed_roles"] and not ready_video.is_file():
+        state["completed_roles"].remove("Video Ready Collector")
+    run_role(state, "Video Ready Collector", "youtube", topic, _collect_ready_video, video, ready_video)
     item = next((entry for entry in history.get("episodes", []) if entry.get("slug") == slug), None)
     if item is None:
         item = {"episode": episode, "topic": topic, "title": title, "slug": slug,

@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#17130f">
+  <meta name="description" content="Review ready Awakening videos from GitHub Actions.">
+  <title>Ready Videos · Awakening Studio</title>
+  <style>
+    :root { color-scheme:dark; --bg:#17130f; --panel:#211b15; --ink:#f4eee5; --muted:#b9aa96; --amber:#e2a84f; --line:#453626; }
+    * { box-sizing:border-box; }
+    body { margin:0; background:radial-gradient(ellipse at 80% 0%,#392816 0,transparent 42%),var(--bg); color:var(--ink); font:16px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif; }
+    main { width:min(920px,calc(100% - 40px)); margin:0 auto; padding:42px 0; }
+    h1,h2 { font-family:Georgia,"Times New Roman",serif; line-height:1.2; }
+    h1 { margin:8px 0; font-size:clamp(2.2rem,6vw,4rem); font-weight:500; }
+    h2 { margin:0; font-size:1.25rem; font-weight:500; }
+    p { color:var(--muted); margin:8px 0; }
+    a,button { border-radius:5px; padding:9px 13px; font:inherit; font-weight:700; }
+    a { color:var(--ink); border:1px solid var(--line); text-decoration:none; }
+    button { border:0; background:var(--amber); color:#17130f; cursor:pointer; }
+    button:disabled { opacity:.55; cursor:not-allowed; }
+    input { max-width:100%; padding:10px; border:1px solid var(--line); border-radius:5px; background:#17130f; color:var(--ink); font:inherit; }
+    .eyebrow { color:var(--amber); text-transform:uppercase; letter-spacing:.18em; font-size:.78rem; font-weight:700; }
+    .head,.actions,.auth { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }
+    .head { align-items:flex-start; margin-bottom:22px; }
+    .auth { justify-content:flex-start; margin:18px 0; }
+    .auth input { min-width:min(340px,100%); }
+    .panel { margin:18px 0; padding:18px; border:1px solid var(--line); border-radius:7px; background:color-mix(in srgb,var(--panel) 90%,transparent); }
+    .status { min-height:1.6em; color:var(--muted); }
+    .video-list { display:grid; gap:12px; }
+    .video-card { padding:16px; border:1px solid var(--line); border-left:4px solid var(--amber); border-radius:6px; background:#17130f; }
+    .meta { color:var(--muted); font-size:.86rem; }
+    .empty { padding:16px; border:1px dashed var(--line); border-radius:5px; color:var(--muted); }
+    @media (max-width:600px) { main { padding-top:28px; } }
+  </style>
+</head>
+<body>
+  <main>
+    <header class="head">
+      <div>
+        <div class="eyebrow">Awakening · Video review</div>
+        <h1>Ready Videos</h1>
+        <p>Finished pipeline videos saved from recent GitHub Actions runs.</p>
+      </div>
+      <nav class="actions" aria-label="Site navigation">
+        <a href="/">Dashboard</a>
+        <a href="/boss-office.html">Boss Office</a>
+      </nav>
+    </header>
+    <section class="panel" aria-labelledby="review-heading">
+      <div class="actions">
+        <div>
+          <h2 id="review-heading">Review queue</h2>
+          <p>Finished videos upload to YouTube as unlisted immediately by default. Set the repository variable <code>UPLOAD_TO_YOUTUBE=false</code> to pause uploads. Download the GitHub artifact to watch the MP4; artifacts expire after 14 days.</p>
+        </div>
+        <button id="refresh" type="button">Refresh videos</button>
+      </div>
+      <form class="auth" id="auth-form">
+        <input id="dashboard-token" type="password" autocomplete="current-password" aria-label="Dashboard token" placeholder="Dashboard token">
+        <button type="submit">Connect</button>
+      </form>
+      <p id="status" class="status" role="status" aria-live="polite">Connect with your dashboard token to load ready-video artifacts.</p>
+      <div id="video-list" class="video-list" aria-live="polite"></div>
+    </section>
+  </main>
+  <script>
+    const tokenInput = document.querySelector("#dashboard-token");
+    const statusLine = document.querySelector("#status");
+    const videoList = document.querySelector("#video-list");
+    const refreshButton = document.querySelector("#refresh");
+    let token = sessionStorage.getItem("awakening-dashboard-token") || "";
+    tokenInput.value = token;
+
+    function formatDate(value) {
+      if (!value) return "Unknown date";
+      const date = new Date(value);
+      return Number.isNaN(date.getTime()) ? "Unknown date" : date.toLocaleString();
+    }
+
+    function formatBytes(value) {
+      if (!Number.isFinite(value) || value < 0) return "Unknown size";
+      if (value < 1024 * 1024) return `${(value / 1024).toFixed(0)} KB`;
+      return `${(value / (1024 * 1024)).toFixed(1)} MB`;
+    }
+
+    async function loadVideos() {
+      if (!token) {
+        statusLine.textContent = "Enter your dashboard token to load ready videos.";
+        return;
+      }
+      refreshButton.disabled = true;
+      statusLine.textContent = "Loading ready videos…";
+      try {
+        const response = await fetch("/api/videos", { headers: { Authorization: `Bearer ${token}` } });
+        const data = await response.json();
+        if (response.status === 401) {
+          token = "";
+          tokenInput.value = "";
+          sessionStorage.removeItem("awakening-dashboard-token");
+        }
+        if (!response.ok) throw new Error(data?.error || `Request failed (HTTP ${response.status}).`);
+        videoList.replaceChildren();
+        const videos = data.videos || [];
+        for (const video of videos) {
+          const card = document.createElement("article");
+          card.className = "video-card";
+          const title = document.createElement("h2");
+          title.textContent = `Ready video · ${video.name}`;
+          const info = document.createElement("p");
+          info.className = "meta";
+          info.textContent = `Saved ${formatDate(video.created_at)} · ${formatBytes(video.size_bytes)} · Artifact expires ${formatDate(video.expires_at)}`;
+          const link = document.createElement("a");
+          link.href = `https://github.com/Turnjoy/youtubeautomation/actions/runs/${encodeURIComponent(video.run_id)}`;
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+          link.textContent = "Open run and download video";
+          card.append(title, info, link);
+          videoList.append(card);
+        }
+        if (!videoList.childElementCount) {
+          const empty = document.createElement("p");
+          empty.className = "empty";
+          empty.textContent = "No ready-video artifacts are available yet. A video appears here after the collector finishes a pipeline run.";
+          videoList.append(empty);
+        }
+        statusLine.textContent = `Loaded ${videos.length} ready video${videos.length === 1 ? "" : "s"}.`;
+      } catch (error) {
+        statusLine.textContent = error instanceof Error ? error.message : String(error);
+      } finally {
+        refreshButton.disabled = false;
+      }
+    }
+
+    document.querySelector("#auth-form").addEventListener("submit", (event) => {
+      event.preventDefault();
+      token = tokenInput.value.trim();
+      if (!token) {
+        statusLine.textContent = "Enter your dashboard token to connect.";
+        return;
+      }
+      sessionStorage.setItem("awakening-dashboard-token", token);
+      loadVideos();
+    });
+    refreshButton.addEventListener("click", loadVideos);
+    if (token) loadVideos();
+  </script>
+</body>
+</html>

@@ -83,6 +83,13 @@ def _apply_remote(state: dict[str, Any], remote: dict[str, Any] | None) -> None:
             if role in {"Voice Producer", "Visual Producer"}:
                 state["completed_roles"] = [item for item in state["completed_roles"] if item != "Video Assembler"]
                 state["requested_role"] = role
+            elif role == "Video Assembler":
+                state["requested_role"] = role
+            if role in {"Voice Producer", "Visual Producer", "Video Assembler"}:
+                state["completed_roles"] = [
+                    item for item in state["completed_roles"]
+                    if item not in {"Video Ready Collector", "YouTube Uploader"}
+                ]
             state["current_role"] = role
             state["failed_role"] = ""
             state["last_error"] = ""

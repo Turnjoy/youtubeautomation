@@ -24,6 +24,16 @@ type Metrics = {
   updatedAt: string;
 };
 
+type GitHubArtifact = {
+  id: number;
+  name: string;
+  size_in_bytes: number;
+  created_at: string | null;
+  expires_at: string | null;
+  expired: boolean;
+  workflow_run?: { id: number } | null;
+};
+
 const TZ = "Africa/Lagos";
 const GOOD_POST_MULTIPLIER = 1.5;
 const MAX_DAILY_POST_CHECKS = 1;
@@ -37,6 +47,7 @@ const AGENT_ROSTER = [
   { agent_name: "Voice Producer", stage: "youtube" },
   { agent_name: "Visual Producer", stage: "youtube" },
   { agent_name: "Video Assembler", stage: "youtube" },
+  { agent_name: "Video Ready Collector", stage: "youtube" },
   { agent_name: "YouTube Uploader", stage: "youtube" },
   { agent_name: "Book Typography Designer", stage: "book" },
   { agent_name: "Book Chapter Expander", stage: "book" },
@@ -352,6 +363,60 @@ async function dashboardAgentStatus(includeStartNow = true): Promise<Response> {
     relay_control: relayControl,
     start_now_configured: includeStartNow && Boolean(githubActionsToken()),
   }, { headers: { "Cache-Control": "private, max-age=20" } });
+}
+
+async function readyVideoArtifacts(request: Request): Promise<Response> {
+  if (!(await authorized(request))) return Response.json({ error: "Unauthorized" }, { status: 401 });
+  const token = githubActionsToken();
+  if (!token) return Response.json({ error: "Video review needs the existing GITHUB_ACTIONS_TOKEN Worker secret." }, { status: 503 });
+
+  let response: Response;
+  try {
+    response = await fetch("https://api.github.com/repos/Turnjoy/youtubeautomation/actions/artifacts?per_page=100", {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "Awakening-Video-Review",
+      },
+    });
+  } catch (error) {
+    console.error(JSON.stringify({ event: "video_artifacts_network_failed", error: error instanceof Error ? error.message : String(error) }));
+    return Response.json({ error: "Could not reach GitHub Actions to load ready videos." }, { status: 502 });
+  }
+  if (!response.ok) {
+    console.error(JSON.stringify({ event: "video_artifacts_fetch_failed", status: response.status }));
+    return Response.json({ error: `GitHub could not list video artifacts (HTTP ${response.status}).` }, { status: 502 });
+  }
+
+  let data: { artifacts?: GitHubArtifact[] } | null;
+  try {
+    data = await response.json() as { artifacts?: GitHubArtifact[] };
+  } catch {
+    return Response.json({ error: "GitHub returned an unreadable artifact list." }, { status: 502 });
+  }
+  if (!data || !Array.isArray(data.artifacts)) {
+    return Response.json({ error: "GitHub returned an invalid artifact list." }, { status: 502 });
+  }
+  const videos = data.artifacts
+    .filter((artifact): artifact is GitHubArtifact & { created_at: string; workflow_run: { id: number } } => (
+      artifact.name.startsWith("ready-video-")
+      && !artifact.expired
+      && typeof artifact.created_at === "string"
+      && Boolean(artifact.workflow_run)
+      && Number.isSafeInteger(artifact.workflow_run?.id)
+    ))
+    .sort((left, right) => Date.parse(right.created_at) - Date.parse(left.created_at))
+    .slice(0, 20)
+    .map((artifact) => ({
+      id: artifact.id,
+      name: artifact.name,
+      created_at: artifact.created_at,
+      expires_at: artifact.expires_at,
+      size_bytes: artifact.size_in_bytes,
+      run_id: artifact.workflow_run.id,
+    }));
+  return Response.json({ videos }, { headers: { "Cache-Control": "private, no-store" } });
 }
 
 async function jamesOfficeStatus(): Promise<Response> {
@@ -833,6 +898,9 @@ export default {
         console.error(JSON.stringify({ event: "agent_dashboard_failed", error: error instanceof Error ? error.message : String(error) }));
         return Response.json({ error: "Could not load agent status" }, { status: 502 });
       }
+    }
+    if (url.pathname === "/api/videos" && request.method === "GET") {
+      return readyVideoArtifacts(request);
     }
     if (url.pathname === "/api/james/status" && request.method === "GET") {
       if (!(await jamesAuthorized(request))) return Response.json({ error: "Unauthorized" }, { status: 401 });
