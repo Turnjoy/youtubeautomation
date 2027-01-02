@@ -17,7 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def youtube_client():
-    secret, token = ROOT / "client_secret.json", ROOT / "token.json"
+    secret = Path(os.environ.get("YOUTUBE_CLIENT_SECRET_FILE", ROOT / "client_secret.json")).expanduser()
+    token = ROOT / "token.json"
     if not secret.exists():
         raise FileNotFoundError(f"Add your OAuth Desktop client file at {secret}")
     creds = Credentials.from_authorized_user_file(str(token), SCOPES) if token.exists() else None

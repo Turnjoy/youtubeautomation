@@ -16,6 +16,7 @@ exit /b %RUN_RESULT%
 :run_relay
 echo Awakening Daily Relay started at %DATE% %TIME%.
 echo Workspace: %CD%
+set "YOUTUBE_CLIENT_SECRET_FILE=C:\Users\USER\Downloads\client_secret_727637528927-euoui1bm77a9l7fsbeu76dm9k4inqb5c.apps.googleusercontent.com.json"
 where.exe ffmpeg >nul 2>&1
 if errorlevel 1 (
   echo ERROR: ffmpeg is not available on PATH. Install FFmpeg and ffprobe before running the relay.
@@ -26,5 +27,5 @@ if errorlevel 1 (
   echo ERROR: ffprobe is not available on PATH. Install FFmpeg and ffprobe before running the relay.
   exit /b 2
 )
-"C:\Python314\python.exe" -u run.py --episode 2
+"C:\Python314\python.exe" -u run.py --episode 2 --upload
 exit /b %ERRORLEVEL%

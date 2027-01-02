@@ -15,18 +15,24 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  actions: write
-  contents: write
+  actions: read
+  contents: read
 
 jobs:
   inspect-and-repair:
     if: github.event.workflow_run.conclusion != 'cancelled'
+    environment: james
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      JAMES_REPOSITORY: ${{ github.repository }}
+      JAMES_EVENT_PATH: ${{ github.event_path }}
+      JAMES_CI: "true"
     steps:
-      - name: Check out the failed run's source
+      - name: Check out trusted main source
         uses: actions/checkout@v7
         with:
+          token: ${{ secrets.JAMES_GITHUB_TOKEN }}
           ref: main
           fetch-depth: 0
           persist-credentials: false
@@ -45,15 +51,13 @@ jobs:
       - name: Install Worker validation dependencies
         run: npm ci
 
-      - name: Install Python dependencies for repair validation
+      - name: Install Python dependencies
         run: python -m pip install -r requirements.txt
 
       - name: Run James
         env:
-          GITHUB_TOKEN: ${{ github.token }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          WORKER_URL: https://awakening-youtube-monitor.turnjoyawakening.workers.dev
-          REPORT_API_SECRET: ${{ secrets.REPORT_API_SECRET }}
-          GITHUB_EVENT_PATH: ${{ github.event_path }}
-        run: python -u pipeline/james_engineer.py
+          JAMES_GITHUB_TOKEN: ${{ secrets.JAMES_GITHUB_TOKEN }}
+          JAMES_LLM_API_KEY: ${{ secrets.JAMES_LLM_API_KEY }}
+          JAMES_LLM_BASE_URL: ${{ secrets.JAMES_LLM_BASE_URL }}
+          JAMES_LLM_MODEL: ${{ secrets.JAMES_LLM_MODEL }}
+        run: python -u -m agents.james.engineer
